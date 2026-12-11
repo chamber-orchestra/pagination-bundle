@@ -339,4 +339,48 @@ final class QueryPaginatorCursorTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->page($qb, 2, '1');
     }
+
+    public function testHugeLimitDoesNotBecomeFloat(): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+
+        $em = DoctrineTestHelper::createEntityManager();
+        DoctrineTestHelper::seedBooks($em, ['A', 'B', 'C']);
+        $qb = $em->createQueryBuilder()->select('b')->from(Book::class, 'b')->orderBy('b.id', 'ASC');
+
+        [$titles, $next] = $this->page($qb, \PHP_INT_MAX, null);
+
+        $this->assertSame(['A', 'B', 'C'], $titles);
+        $this->assertNull($next);
+    }
+
+    public function testEmptyForwardPageOffersWayBack(): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+
+        $em = DoctrineTestHelper::createEntityManager();
+        DoctrineTestHelper::seedBooks($em, ['A', 'B', 'C']);
+        $qb = $em->createQueryBuilder()->select('b')->from(Book::class, 'b')->orderBy('b.id', 'ASC');
+
+        [$titles, $next, $prev] = $this->page($qb, 2, '99');
+
+        $this->assertSame([], $titles);
+        $this->assertNull($next);
+        $this->assertSame('before:99', $prev);
+    }
+
+    public function testEmptyBackwardPageOffersWayForward(): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+
+        $em = DoctrineTestHelper::createEntityManager();
+        DoctrineTestHelper::seedBooks($em, ['A', 'B', 'C']);
+        $qb = $em->createQueryBuilder()->select('b')->from(Book::class, 'b')->orderBy('b.id', 'ASC');
+
+        [$titles, $next, $prev] = $this->page($qb, 2, 'before:0');
+
+        $this->assertSame([], $titles);
+        $this->assertSame('0', $next);
+        $this->assertNull($prev);
+    }
 }

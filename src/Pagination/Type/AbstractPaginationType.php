@@ -11,7 +11,7 @@ declare(strict_types=1);
 
 namespace ChamberOrchestra\PaginationBundle\Pagination\Type;
 
-use ChamberOrchestra\PaginationBundle\Exception\InvalidOptionsException;
+use ChamberOrchestra\PaginationBundle\Exception\PageOutOfRangeException;
 use ChamberOrchestra\PaginationBundle\Exception\RuntimeException;
 use ChamberOrchestra\PaginationBundle\Pagination\PaginationConfigBuilder;
 use ChamberOrchestra\PaginationBundle\Pagination\PaginationInterface;
@@ -68,7 +68,7 @@ abstract class AbstractPaginationType implements PaginationTypeInterface
             /** @var int|null $maxPage */
             $maxPage = $options['max_page'];
             if (null !== $maxPage && $page > $maxPage) {
-                throw new InvalidOptionsException(\sprintf("Parameter 'page' must not exceed %d.", $maxPage));
+                throw new PageOutOfRangeException(\sprintf("Parameter 'page' must not exceed %d.", $maxPage));
             }
 
             /** @var int $limit */
@@ -77,7 +77,7 @@ abstract class AbstractPaginationType implements PaginationTypeInterface
             $maxOffset = $options['max_offset'];
             // compare before multiplying: (page - 1) * limit must neither overflow nor exceed max_offset
             if ((null !== $maxOffset ? \intdiv(\max(0, $maxOffset), $limit) : \intdiv(\PHP_INT_MAX, $limit)) < $page - 1) {
-                throw new InvalidOptionsException("Parameter 'page' is out of the allowed offset range.");
+                throw new PageOutOfRangeException("Parameter 'page' is out of the allowed offset range.");
             }
 
             return $page;

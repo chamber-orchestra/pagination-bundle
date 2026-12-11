@@ -80,6 +80,25 @@ final class AbstractPaginationTypeTest extends TestCase
         $resolver->resolve(['limit' => 0]);
     }
 
+    public function testRequestPageOutOfRangeIsHttp404(): void
+    {
+        $stack = new RequestStack();
+        $stack->push(new Request(['page' => '1000001']));
+        $type = new class($stack) extends AbstractPaginationType {
+        };
+        $resolver = new OptionsResolver();
+        $type->configureOptions($resolver);
+
+        try {
+            $resolver->resolve([]);
+            $this->fail('Expected PageOutOfRangeException');
+        } catch (\ChamberOrchestra\PaginationBundle\Exception\PageOutOfRangeException $e) {
+            $this->assertInstanceOf(\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface::class, $e);
+            $this->assertInstanceOf(\ChamberOrchestra\PaginationBundle\Exception\InvalidOptionsException::class, $e);
+            $this->assertSame(404, $e->getStatusCode());
+        }
+    }
+
     /**
      * @param array<string, mixed> $input
      */

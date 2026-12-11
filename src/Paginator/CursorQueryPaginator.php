@@ -96,6 +96,10 @@ class CursorQueryPaginator extends AbstractPaginator
             $hasPrevious = $backward ? $hasMore : null !== $cursor;
             $pagination->setPreviousCursor($hasPrevious ? self::BEFORE.$firstId : null);
             $pagination->setNextCursor($backward || $hasMore ? (string) $lastId : null);
+        } elseif (null !== $cursor) {
+            // stale/deleted cursor or past the last row: keep a way back to where the cursor points
+            $pagination->setPreviousCursor($backward ? null : self::BEFORE.$cursor);
+            $pagination->setNextCursor($backward ? $cursor : null);
         }
 
         return $results;
@@ -130,7 +134,8 @@ class CursorQueryPaginator extends AbstractPaginator
                 ->setParameter('cursor', $cursor);
         }
 
-        $qb->setMaxResults($limit + 1);
+        // min(): limit + 1 must stay an int for PHP_INT_MAX
+        $qb->setMaxResults(\min($limit, \PHP_INT_MAX - 1) + 1);
     }
 
     /**
