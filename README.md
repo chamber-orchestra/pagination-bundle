@@ -42,7 +42,8 @@ return [
 |---|---|
 | `doctrine/orm` + `doctrine/doctrine-bundle` | Doctrine ORM pagination |
 | `symfony/uid` | Auto-resolution of ULID cursor fields |
-| `twig/twig` | Twig pagination rendering |
+| `twig/twig` | Twig pagination rendering (`^3.29 \|\| ^4.0`; tested on 3.31 and on 4.0.0-beta1) |
+| `symfony/yaml` | Required: the translations of the bundle are YAML |
 
 ## Usage
 
