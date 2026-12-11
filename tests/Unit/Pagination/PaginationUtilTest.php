@@ -21,6 +21,35 @@ final class PaginationUtilTest extends TestCase
         $this->assertSame(10, PaginationUtil::getOffset($pagination));
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('hugePositions')]
+    public function testGetOffsetRejectsOverflowWithoutTypeError(int $position, int $limit): void
+    {
+        $pagination = $this->createStub(PaginationInterface::class);
+        $pagination->method('getPosition')->willReturn($position);
+        $pagination->method('getLimit')->willReturn($limit);
+
+        $this->expectException(\ChamberOrchestra\PaginationBundle\Exception\InvalidArgumentException::class);
+        PaginationUtil::getOffset($pagination);
+    }
+
+    /**
+     * @return iterable<string, array{int, int}>
+     */
+    public static function hugePositions(): iterable
+    {
+        yield 'max' => [\PHP_INT_MAX, 12];
+        yield 'big limit' => [\PHP_INT_MAX >> 1, 1000];
+    }
+
+    public function testGetOffsetClampsNonPositivePageToFirst(): void
+    {
+        $pagination = $this->createStub(PaginationInterface::class);
+        $pagination->method('getPosition')->willReturn(\PHP_INT_MIN);
+        $pagination->method('getLimit')->willReturn(5);
+
+        $this->assertSame(0, PaginationUtil::getOffset($pagination));
+    }
+
     public function testGetPagesCountRequiresExtendedPagination(): void
     {
         $pagination = $this->createStub(PaginationInterface::class);

@@ -32,7 +32,10 @@ class CursorType implements PaginationTypeInterface
             'parameter' => 'cursor',
             'cursor' => null,
             'limit' => 12,
+            'max_limit' => null, // upper bound for 'limit', null = unbounded
         ]);
+
+        $resolver->setAllowedTypes('max_limit', ['int', 'null']);
 
         $resolver->setAllowedTypes('parameter', 'string');
         $resolver->setAllowedTypes('cursor', ['string', 'null']);

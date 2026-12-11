@@ -79,4 +79,42 @@ final class AbstractPaginationTypeTest extends TestCase
         $this->expectException(\ChamberOrchestra\PaginationBundle\Exception\InvalidOptionsException::class);
         $resolver->resolve(['limit' => 0]);
     }
+
+    /**
+     * @param array<string, mixed> $input
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('pages')]
+    public function testPageBounds(array $input, ?int $expected): void
+    {
+        $stack = new RequestStack();
+        $stack->push(new Request($input['query'] ?? []));
+        $type = new class($stack) extends AbstractPaginationType {
+        };
+        $resolver = new OptionsResolver();
+        $type->configureOptions($resolver);
+
+        if (null === $expected) {
+            $this->expectException(\ChamberOrchestra\PaginationBundle\Exception\InvalidOptionsException::class);
+        }
+        $options = $resolver->resolve($input['options'] ?? []);
+        $this->assertSame($expected, $options['page']);
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>, ?int}>
+     */
+    public static function pages(): iterable
+    {
+        yield 'zero' => [['query' => ['page' => '0']], 1];
+        yield 'negative' => [['query' => ['page' => '-5']], 1];
+        yield 'explicit zero' => [['options' => ['page' => 0]], 1];
+        yield 'int min' => [['options' => ['page' => \PHP_INT_MIN]], 1];
+        yield 'int max' => [['query' => ['page' => (string) \PHP_INT_MAX]], null];
+        yield 'over max_page' => [['options' => ['page' => 1_000_001]], null];
+        yield 'at max_page' => [['options' => ['page' => 1_000_000]], 1_000_000];
+        yield 'over max_offset' => [['options' => ['page' => 500, 'max_offset' => 1000]], null];
+        yield 'at max_offset' => [['options' => ['page' => 84, 'max_offset' => 1000]], 84];
+        yield 'over max_limit' => [['options' => ['limit' => 101, 'max_limit' => 100]], null];
+        yield 'limit int min' => [['options' => ['limit' => \PHP_INT_MIN]], null];
+    }
 }

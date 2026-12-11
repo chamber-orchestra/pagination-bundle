@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace ChamberOrchestra\PaginationBundle\Pagination;
 
+use ChamberOrchestra\PaginationBundle\Exception\InvalidArgumentException;
 use ChamberOrchestra\PaginationBundle\Exception\LogicException;
 use Doctrine\Common\Collections\Order;
 
@@ -51,7 +52,14 @@ class PaginationUtil
             throw new LogicException(\sprintf('getOffset() requires an integer position, got %s from pagination "%s".', \get_debug_type($position), $pagination->getName()));
         }
 
-        return \abs($position - 1) * $pagination->getLimit();
+        $limit = $pagination->getLimit();
+        // page < 1 is the first page; check before multiplying so the result never overflows into a float
+        $skip = \max(1, $position) - 1;
+        if ($limit > 0 && $skip > \intdiv(\PHP_INT_MAX, $limit)) {
+            throw new InvalidArgumentException(\sprintf('Page %d with limit %d overflows the offset.', $position, $limit));
+        }
+
+        return $skip * $limit;
     }
 
     public static function getPagesCount(PaginationInterface $pagination): int

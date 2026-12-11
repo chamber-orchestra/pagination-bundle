@@ -22,9 +22,16 @@ final class LimitNormalizer
 
     public static function normalize(Options $options, int $value): int
     {
-        $limit = \abs($value);
+        // abs(PHP_INT_MIN) is a float: reject it instead of failing with a TypeError
+        $limit = \PHP_INT_MIN === $value ? 0 : \abs($value);
         if (!$limit) {
             throw new InvalidOptionsException("Parameter 'limit' must be a positive int.");
+        }
+
+        /** @var int|null $max */
+        $max = $options['max_limit'] ?? null;
+        if (null !== $max && $limit > $max) {
+            throw new InvalidOptionsException(\sprintf("Parameter 'limit' must not exceed %d.", $max));
         }
 
         return $limit;

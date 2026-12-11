@@ -18,6 +18,12 @@ use Doctrine\ORM\QueryBuilder;
 
 class CursorQueryPaginator extends AbstractPaginator
 {
+    /**
+     * Prefix of a cursor that points to the page BEFORE the given id (plain cursors are "after").
+     * An id that itself starts with this prefix cannot be used as a plain forward cursor.
+     */
+    public const BEFORE = 'before:';
+
     public function supports(mixed $target, ?PaginationInterface $pagination = null): bool
     {
         return $target instanceof QueryBuilder && $pagination instanceof CursorPaginationInterface;
@@ -54,11 +60,15 @@ class CursorQueryPaginator extends AbstractPaginator
         $limit = $pagination->getLimit();
         $rawPosition = $pagination->getPosition();
         $cursor = \is_string($rawPosition) ? $rawPosition : null;
+        $backward = null !== $cursor && \str_starts_with($cursor, self::BEFORE);
+        if ($backward) {
+            $cursor = \substr($cursor, \strlen(self::BEFORE));
+        }
 
         // clone: never accumulate cursor predicates/parameters or keep a stale offset on the caller's builder
         $target = clone $target;
         $target->setFirstResult(null);
-        $this->applyCursor($target, $cursorField, $cursor, $limit);
+        $this->applyCursor($target, $cursorField, $cursor, $limit, $backward);
 
         /** @var list<object> $results */
         $results = $target->getQuery()->getResult();
@@ -66,6 +76,11 @@ class CursorQueryPaginator extends AbstractPaginator
 
         if ($hasMore) {
             \array_pop($results);
+        }
+
+        if ($backward) {
+            // the backward query ran in reversed order: restore the display order
+            $results = \array_reverse($results);
         }
 
         if (\count($results) > 0) {
@@ -77,18 +92,36 @@ class CursorQueryPaginator extends AbstractPaginator
             /** @var \Stringable|string $lastId */
             $lastId = $cursorGetter($last);
 
-            $pagination->setPreviousCursor(null !== $cursor ? (string) $firstId : null);
-            $pagination->setNextCursor($hasMore ? (string) $lastId : null);
+            // after a backward step there is always a later page (the one we came from)
+            $hasPrevious = $backward ? $hasMore : null !== $cursor;
+            $pagination->setPreviousCursor($hasPrevious ? self::BEFORE.$firstId : null);
+            $pagination->setNextCursor($backward || $hasMore ? (string) $lastId : null);
         }
 
         return $results;
     }
 
-    private function applyCursor(QueryBuilder $qb, string $field, ?string $cursor, int $limit): void
+    private function applyCursor(QueryBuilder $qb, string $field, ?string $cursor, int $limit, bool $backward): void
     {
+        $parts = $this->orderParts($qb);
+        if ([] !== $parts && !\str_starts_with($parts[0], $field.' ')) {
+            throw new InvalidArgumentException(\sprintf('The "cursor_field" "%s" must be the leading sort of the query.', $field));
+        }
+
+        $isDesc = [] !== $parts && \str_ends_with($parts[0], ' DESC');
+
+        if ($backward) {
+            // walk away from the cursor, i.e. against the display order
+            $qb->resetDQLPart('orderBy');
+            foreach ($parts ?: [$field.' ASC'] as $part) {
+                [$expr, $dir] = \explode(' ', $part, 2);
+                $qb->addOrderBy($expr, 'DESC' === $dir ? 'ASC' : 'DESC');
+            }
+        }
+
         if (null !== $cursor) {
-            $isDesc = $this->isDescOrder($qb, $field);
-            $expr = $isDesc
+            // forward in DESC order and backward in ASC order both mean "smaller than the cursor"
+            $expr = $isDesc !== $backward
                 ? $qb->expr()->lt($field, ':cursor')
                 : $qb->expr()->gt($field, ':cursor');
 
@@ -100,19 +133,20 @@ class CursorQueryPaginator extends AbstractPaginator
         $qb->setMaxResults($limit + 1);
     }
 
-    private function isDescOrder(QueryBuilder $qb, string $field): bool
+    /**
+     * @return list<string> "expr DIR" parts of the ORDER BY clause
+     */
+    private function orderParts(QueryBuilder $qb): array
     {
+        $parts = [];
         /** @var \Doctrine\ORM\Query\Expr\OrderBy[] $orderByParts */
         $orderByParts = $qb->getDQLPart('orderBy');
-
         foreach ($orderByParts as $orderBy) {
             foreach ($orderBy->getParts() as $part) {
-                if (\str_starts_with($part, $field.' ')) {
-                    return \str_ends_with($part, ' DESC');
-                }
+                $parts[] = (string) $part;
             }
         }
 
-        return false;
+        return $parts;
     }
 }

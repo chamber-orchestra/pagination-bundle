@@ -133,6 +133,8 @@ public function list(EntityManagerInterface $em, Paging $paging, PaginationFacto
 
 ### Cursor-based pagination
 
+> **Behaviour (8.2.x):** the previous cursor is now `before:<id>` (the next cursor stays a plain `<id>`, so existing forward links keep working; an id that itself starts with `before:` cannot be a plain cursor). `cursor_field` must be the leading, unique `orderBy` of the query, otherwise `InvalidArgumentException` is thrown. Old previous-links (plain ids) now mean "after id" as before. Page-number types: `page < 1` is page 1; options `max_page` (default 1000000), `max_offset` and `max_limit` (default none) reject out-of-range input with `InvalidOptionsException` before any query runs.
+
 Cursor pagination uses a single `cursor` value instead of page numbers, providing stable results and efficient queries for large datasets. The pagination direction (forward/backward) is derived from the QueryBuilder's `orderBy` clause.
 
 ```php

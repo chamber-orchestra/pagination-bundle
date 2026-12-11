@@ -256,4 +256,87 @@ final class QueryPaginatorCursorTest extends TestCase
         $this->assertNull($qb->getMaxResults());
         $this->assertSame(4, $qb->getFirstResult());
     }
+
+    /**
+     * @return array{list<string>, ?string, ?string}
+     */
+    private function page(QueryBuilder $qb, int $limit, ?string $cursor, string $dir = 'b.id'): array
+    {
+        $next = $prev = null;
+        $pagination = $this->createMock(CursorPaginationInterface::class);
+        $pagination->method('getLimit')->willReturn($limit);
+        $pagination->method('getPosition')->willReturn($cursor);
+        $pagination->method('setNextCursor')->willReturnCallback(static function (?string $c) use (&$next): void {
+            $next = $c;
+        });
+        $pagination->method('setPreviousCursor')->willReturnCallback(static function (?string $c) use (&$prev): void {
+            $prev = $c;
+        });
+        $results = (new CursorQueryPaginator())->paginate($qb, $pagination, ['cursor_field' => $dir, 'cursor_getter' => static fn (Book $b): mixed => $b->getId()]);
+
+        return [\array_map(static fn (Book $b) => $b->getTitle(), $results), $next, $prev];
+    }
+
+    /**
+     * @return iterable<string, array{string, list<string>}>
+     */
+    public static function directions(): iterable
+    {
+        yield 'asc' => ['ASC', ['A', 'B', 'C', 'D', 'E']];
+        yield 'desc' => ['DESC', ['E', 'D', 'C', 'B', 'A']];
+    }
+
+    /**
+     * @param list<string> $order
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('directions')]
+    public function testPreviousCursorRoundTrip(string $direction, array $order): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+        $em = DoctrineTestHelper::createEntityManager();
+        DoctrineTestHelper::seedBooks($em, $order === ['A', 'B', 'C', 'D', 'E'] ? $order : ['A', 'B', 'C', 'D', 'E']);
+        $qb = $em->createQueryBuilder()->select('b')->from(Book::class, 'b')->orderBy('b.id', $direction);
+        $dql = $qb->getDQL();
+
+        [$first, $next, $prev] = $this->page($qb, 2, null);
+        $this->assertSame(\array_slice($order, 0, 2), $first);
+        $this->assertNull($prev);
+
+        [$second, $next2, $prev2] = $this->page($qb, 2, $next);
+        $this->assertSame(\array_slice($order, 2, 2), $second);
+        $this->assertNotNull($prev2);
+
+        // previous from page 2 must return exactly page 1, in the original display order
+        [$back, $next3, $prev3] = $this->page($qb, 2, $prev2);
+        $this->assertSame($first, $back);
+        $this->assertNull($prev3, 'no earlier page');
+        $this->assertSame($next, $next3);
+
+        // last page
+        [$last, $nextLast] = $this->page($qb, 2, $next2);
+        $this->assertSame([$order[4]], $last);
+        $this->assertNull($nextLast);
+
+        $this->assertSame($dql, $qb->getDQL());
+        $this->assertCount(0, $qb->getParameters());
+    }
+
+    public function testEmptyResultKeepsCursorsNull(): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+        $em = DoctrineTestHelper::createEntityManager();
+        $qb = $em->createQueryBuilder()->select('b')->from(Book::class, 'b')->orderBy('b.id', 'ASC');
+
+        $this->assertSame([[], null, null], $this->page($qb, 2, null));
+    }
+
+    public function testRejectsCursorFieldThatIsNotLeadingSort(): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+        $em = DoctrineTestHelper::createEntityManager();
+        $qb = $em->createQueryBuilder()->select('b')->from(Book::class, 'b')->orderBy('b.title', 'ASC')->addOrderBy('b.id', 'ASC');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->page($qb, 2, '1');
+    }
 }
