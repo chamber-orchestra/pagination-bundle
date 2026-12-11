@@ -55,6 +55,9 @@ class CursorQueryPaginator extends AbstractPaginator
         $rawPosition = $pagination->getPosition();
         $cursor = \is_string($rawPosition) ? $rawPosition : null;
 
+        // clone: never accumulate cursor predicates/parameters or keep a stale offset on the caller's builder
+        $target = clone $target;
+        $target->setFirstResult(null);
         $this->applyCursor($target, $cursorField, $cursor, $limit);
 
         /** @var list<object> $results */

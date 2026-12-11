@@ -52,7 +52,8 @@ final class EntityRepositoryPaginatorTest extends TestCase
             ->getMock();
         $repository->expects($this->once())
             ->method('matching')
-            ->with($criteria)
+            ->with($this->callback(static fn (Criteria $c): bool => 5 === $c->getMaxResults() && 5 === $c->getFirstResult()
+                && ['id' => \SortDirection::Descending] === $c->getOrderings()))
             ->willReturn($collection);
 
         $pagination = $this->createStub(PaginationInterface::class);
@@ -63,9 +64,10 @@ final class EntityRepositoryPaginatorTest extends TestCase
         $result = $paginator->paginate($repository, $pagination, ['criteria' => $criteria, 'orderBy' => ['id' => 'DESC']]);
 
         $this->assertSame($collection, $result);
-        $this->assertSame(5, $criteria->getMaxResults());
-        $this->assertSame(5, $criteria->getFirstResult());
-        $this->assertSame(['id' => \SortDirection::Descending], $criteria->getOrderings());
+        // the caller's Criteria is left untouched
+        $this->assertNull($criteria->getMaxResults());
+        $this->assertSame(0, $criteria->getFirstResult());
+        $this->assertSame([], $criteria->getOrderings());
     }
 
     public function testPaginateWithArrayCriteriaUsesFindBy(): void

@@ -145,4 +145,24 @@ final class QueryPaginatorTest extends TestCase
         $this->assertSame(3, $paginator->count($query));
         $this->assertTrue($paginator->fetchJoinCollection);
     }
+
+    public function testPaginateDoesNotMutateGivenQuery(): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+
+        $em = DoctrineTestHelper::createEntityManager();
+        DoctrineTestHelper::seedBooks($em, ['A', 'B', 'C', 'D']);
+
+        $query = $em->createQueryBuilder()->select('b')->from(Book::class, 'b')->orderBy('b.id', 'ASC')->getQuery();
+
+        $pagination = $this->createStub(PaginationInterface::class);
+        $pagination->method('getPosition')->willReturn(2);
+        $pagination->method('getLimit')->willReturn(2);
+
+        (new QueryPaginator())->paginate($query, $pagination);
+
+        $this->assertSame(0, $query->getFirstResult());
+        $this->assertNull($query->getMaxResults());
+        $this->assertSame(4, (new QueryPaginator())->count($query));
+    }
 }

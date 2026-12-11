@@ -233,4 +233,27 @@ final class QueryPaginatorCursorTest extends TestCase
             'cursor_getter' => static fn (Book $b): string => $b->getTitle(),
         ]);
     }
+
+    public function testDoesNotMutateQueryBuilderAndIgnoresSourceOffset(): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+
+        $em = DoctrineTestHelper::createEntityManager();
+        DoctrineTestHelper::seedBooks($em, ['A', 'B', 'C', 'D', 'E']);
+
+        $qb = $em->createQueryBuilder()->select('b')->from(Book::class, 'b')->orderBy('b.id', 'ASC')->setFirstResult(4);
+        $dql = $qb->getDQL();
+        $paginator = new CursorQueryPaginator();
+        $options = ['cursor_field' => 'b.id', 'cursor_getter' => static fn (Book $b): mixed => $b->getId()];
+
+        $first = $paginator->paginate($qb, $this->createCursorPagination(2, '1'), $options);
+        $second = $paginator->paginate($qb, $this->createCursorPagination(2, '1'), $options);
+
+        $this->assertSame(['B', 'C'], \array_map(static fn (Book $b) => $b->getTitle(), $first));
+        $this->assertSame(['B', 'C'], \array_map(static fn (Book $b) => $b->getTitle(), $second));
+        $this->assertSame($dql, $qb->getDQL());
+        $this->assertCount(0, $qb->getParameters());
+        $this->assertNull($qb->getMaxResults());
+        $this->assertSame(4, $qb->getFirstResult());
+    }
 }

@@ -32,6 +32,7 @@ class EntityRepositoryPaginator extends AbstractPaginator
         $orderBy = $options['orderBy'] ?? null;
 
         if ($criteria instanceof Criteria) {
+            $criteria = clone $criteria;
             $criteria
                 ->setFirstResult(PaginationUtil::getOffset($pagination))
                 ->setMaxResults($pagination->getLimit())

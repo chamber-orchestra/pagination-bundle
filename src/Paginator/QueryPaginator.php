@@ -30,8 +30,12 @@ class QueryPaginator extends AbstractPaginator
      */
     public function paginate(mixed $target, PaginationInterface $pagination, array $options = []): iterable
     {
+        // clone: never leak limit/offset into the caller's Query
         $query = $target instanceof QueryBuilder ? $target->getQuery() : $target;
         \assert($query instanceof Query);
+        if ($target === $query) {
+            $query = clone $query;
+        }
 
         $query
             ->setFirstResult(PaginationUtil::getOffset($pagination))
