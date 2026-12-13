@@ -481,6 +481,27 @@ final class QueryPaginatorCursorTest extends TestCase
         $this->codes($qb, 2, null, 'r.rank');
     }
 
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function unsafeUniqueFields(): iterable
+    {
+        yield 'nullable one-column UniqueConstraint' => ['r.nick'];
+        yield 'nullable unique column' => ['r.alias'];
+        yield 'partial UniqueConstraint (where)' => ['r.label'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('unsafeUniqueFields')]
+    public function testRejectsNullableOrPartialUniqueCursorField(string $field): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+        $em = DoctrineTestHelper::createEntityManager([Ranked::class]);
+        $qb = $em->createQueryBuilder()->select('r')->from(Ranked::class, 'r')->orderBy($field, 'ASC');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->codes($qb, 2, null, $field);
+    }
+
     public function testRejectsTieBreakerThatIsNotTheCursor(): void
     {
         $this->skipIfLazyGhostUnavailable();

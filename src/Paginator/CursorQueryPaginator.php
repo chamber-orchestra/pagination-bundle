@@ -149,13 +149,22 @@ class CursorQueryPaginator extends AbstractPaginator
         }
 
         $meta = $qb->getEntityManager()->getClassMetadata($qb->getRootEntities()[0]);
-        if ($meta->hasField($m[2]) && [$m[2]] !== $meta->getIdentifierFieldNames() && !($meta->getFieldMapping($m[2])->unique ?? false) && !$this->hasSingleColumnUnique($meta, $m[2])) {
-            throw new InvalidArgumentException(\sprintf('The "cursor_field" "%s" must be unique (identifier or unique column); a non-unique value skips rows between pages.', $field));
+        if (!$meta->hasField($m[2]) || [$m[2]] === $meta->getIdentifierFieldNames()) {
+            return;
+        }
+
+        // NULL never compares with < or >, so a nullable cursor column silently drops rows after the NULLs
+        if ($meta->getFieldMapping($m[2])->nullable ?? false) {
+            throw new InvalidArgumentException(\sprintf('The "cursor_field" "%s" must not be nullable (NULL values cannot be compared by a cursor).', $field));
+        }
+
+        if (!($meta->getFieldMapping($m[2])->unique ?? false) && !$this->hasSingleColumnUnique($meta, $m[2])) {
+            throw new InvalidArgumentException(\sprintf('The "cursor_field" "%s" must be unique (identifier or NOT NULL unique column); a non-unique value skips rows between pages.', $field));
         }
     }
 
     /**
-     * A `#[ORM\UniqueConstraint]` over this one column alone makes it unique as well as `unique: true` on the column.
+     * A `#[ORM\UniqueConstraint]` over this one column alone makes it unique as well as `unique: true` on the column; partial ones (`where` option) do not count.
      *
      * @param \Doctrine\ORM\Mapping\ClassMetadata<object> $meta
      */
@@ -163,6 +172,10 @@ class CursorQueryPaginator extends AbstractPaginator
     {
         $column = $meta->getColumnName($field);
         foreach ($meta->table['uniqueConstraints'] ?? [] as $constraint) {
+            // a partial constraint (WHERE ...) is unique only for a subset of rows
+            if (!empty($constraint['options']['where'])) {
+                continue;
+            }
             if ([$column] === \array_values($constraint['columns'] ?? [])) {
                 return true;
             }
