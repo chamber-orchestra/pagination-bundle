@@ -14,6 +14,7 @@ namespace ChamberOrchestra\PaginationBundle\Paginator;
 use ChamberOrchestra\PaginationBundle\Exception\InvalidArgumentException;
 use ChamberOrchestra\PaginationBundle\Pagination\CursorPaginationInterface;
 use ChamberOrchestra\PaginationBundle\Pagination\PaginationInterface;
+use Doctrine\DBAL\Types\Type;
 use Doctrine\ORM\QueryBuilder;
 
 class CursorQueryPaginator extends AbstractPaginator
@@ -133,11 +134,40 @@ class CursorQueryPaginator extends AbstractPaginator
 
             $qb
                 ->andWhere($expr)
-                ->setParameter('cursor', $cursor);
+                ->setParameter('cursor', ...$this->bindable($qb, $field, $cursor));
         }
 
         // min(): limit + 1 must stay an int for PHP_INT_MAX
         $qb->setMaxResults(\min($limit, \PHP_INT_MAX - 1) + 1);
+    }
+
+    /**
+     * The cursor travels as a string; a mapped root-entity field is bound as its PHP value with its DBAL type
+     * (e.g. a Symfony Ulid/Uuid for a binary column), otherwise the string is compared against the raw column.
+     *
+     * @return array{mixed, 1?: string}
+     */
+    private function bindable(QueryBuilder $qb, string $field, string $cursor): array
+    {
+        $roots = $qb->getRootAliases();
+        if (!\preg_match('/^(\w+)\.(\w+)$/', $field, $m) || ($roots[0] ?? null) !== $m[1]) {
+            return [$cursor];
+        }
+
+        $em = $qb->getEntityManager();
+        $meta = $em->getClassMetadata($qb->getRootEntities()[0]);
+        if (!$meta->hasField($m[2])) {
+            return [$cursor];
+        }
+
+        $mapping = $meta->getFieldMapping($m[2]);
+        if (null !== ($mapping->enumType ?? null)) {
+            return [$cursor];
+        }
+
+        $type = Type::getType($mapping->type);
+
+        return [$type->convertToPHPValue($cursor, $em->getConnection()->getDatabasePlatform()), $mapping->type];
     }
 
     /** Rejects a root-entity field that is neither the sole identifier nor mapped unique; other expressions are trusted. */

@@ -65,26 +65,7 @@ final class DoctrineTestHelper
             Type::addType('ulid', UlidType::class);
         }
 
-        $config = ORMSetup::createAttributeMetadataConfig([
-            __DIR__.'/../Entity',
-        ], true);
-        if (PHP_VERSION_ID >= 80400) {
-            $config->enableNativeLazyObjects(true);
-        }
-
-        $connection = DriverManager::getConnection([
-            'driver' => 'pdo_sqlite',
-            'memory' => true,
-        ], $config);
-
-        $entityManager = new EntityManager($connection, $config);
-
-        $schemaTool = new SchemaTool($entityManager);
-        $schemaTool->createSchema([
-            $entityManager->getClassMetadata(Article::class),
-        ]);
-
-        return $entityManager;
+        return self::createEntityManager([Article::class]);
     }
 
     public static function createEntityManagerWithUuid(): EntityManager
@@ -93,26 +74,7 @@ final class DoctrineTestHelper
             Type::addType('uuid', UuidType::class);
         }
 
-        $config = ORMSetup::createAttributeMetadataConfig([
-            __DIR__.'/../Entity',
-        ], true);
-        if (PHP_VERSION_ID >= 80400) {
-            $config->enableNativeLazyObjects(true);
-        }
-
-        $connection = DriverManager::getConnection([
-            'driver' => 'pdo_sqlite',
-            'memory' => true,
-        ], $config);
-
-        $entityManager = new EntityManager($connection, $config);
-
-        $schemaTool = new SchemaTool($entityManager);
-        $schemaTool->createSchema([
-            $entityManager->getClassMetadata(Post::class),
-        ]);
-
-        return $entityManager;
+        return self::createEntityManager([Post::class]);
     }
 
     /**
