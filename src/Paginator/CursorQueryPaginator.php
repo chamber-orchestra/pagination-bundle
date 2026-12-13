@@ -149,9 +149,26 @@ class CursorQueryPaginator extends AbstractPaginator
         }
 
         $meta = $qb->getEntityManager()->getClassMetadata($qb->getRootEntities()[0]);
-        if ($meta->hasField($m[2]) && [$m[2]] !== $meta->getIdentifierFieldNames() && !($meta->getFieldMapping($m[2])->unique ?? false)) {
+        if ($meta->hasField($m[2]) && [$m[2]] !== $meta->getIdentifierFieldNames() && !($meta->getFieldMapping($m[2])->unique ?? false) && !$this->hasSingleColumnUnique($meta, $m[2])) {
             throw new InvalidArgumentException(\sprintf('The "cursor_field" "%s" must be unique (identifier or unique column); a non-unique value skips rows between pages.', $field));
         }
+    }
+
+    /**
+     * A `#[ORM\UniqueConstraint]` over this one column alone makes it unique as well as `unique: true` on the column.
+     *
+     * @param \Doctrine\ORM\Mapping\ClassMetadata<object> $meta
+     */
+    private function hasSingleColumnUnique(\Doctrine\ORM\Mapping\ClassMetadata $meta, string $field): bool
+    {
+        $column = $meta->getColumnName($field);
+        foreach ($meta->table['uniqueConstraints'] ?? [] as $constraint) {
+            if ([$column] === \array_values($constraint['columns'] ?? [])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

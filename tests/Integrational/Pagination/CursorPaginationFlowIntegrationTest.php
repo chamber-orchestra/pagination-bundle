@@ -152,4 +152,12 @@ final class CursorPaginationFlowIntegrationTest extends KernelTestCase
             }
         }
     }
+
+    public function testAColumnThatIsUniqueByATableConstraintIsAccepted(): void
+    {
+        self::bootKernel();
+        $em = DoctrineTestHelper::createEntityManager([Ranked::class]);
+
+        $this->assertSame([], $this->pageCodes($em->createQueryBuilder()->select('r')->from(Ranked::class, 'r')->orderBy('r.slug', 'ASC'), 'r.slug', null));
+    }
 }

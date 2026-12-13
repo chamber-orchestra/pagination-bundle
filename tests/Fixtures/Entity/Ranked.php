@@ -7,12 +7,16 @@ namespace Tests\Fixtures\Entity;
 use Doctrine\ORM\Mapping as ORM;
 
 #[ORM\Entity]
+#[ORM\UniqueConstraint(name: 'ranked_slug', columns: ['slug'])]
 class Ranked
 {
     #[ORM\Id]
     #[ORM\GeneratedValue]
     #[ORM\Column(type: 'integer')]
     private ?int $id = null;
+
+    #[ORM\Column(type: 'string', nullable: true)]
+    private ?string $slug = null;
 
     public function __construct(
         #[ORM\Column(type: 'integer')]
