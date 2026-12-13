@@ -108,16 +108,18 @@ class CursorQueryPaginator extends AbstractPaginator
     private function applyCursor(QueryBuilder $qb, string $field, ?string $cursor, int $limit, bool $backward): void
     {
         $parts = $this->orderParts($qb);
-        if ([] !== $parts && !\str_starts_with($parts[0], $field.' ')) {
-            throw new InvalidArgumentException(\sprintf('The "cursor_field" "%s" must be the leading sort of the query.', $field));
+        // single-value cursor: the ONLY sort must be the cursor field, otherwise rows are skipped/repeated
+        if (1 !== \count($parts) || !\preg_match('/^'.\preg_quote($field, '/').' (ASC|DESC)$/i', $parts[0], $m)) {
+            throw new InvalidArgumentException(\sprintf('Cursor pagination requires the query to be ordered by exactly one expression, the unique "cursor_field" "%s" (e.g. ->orderBy("%1$s", "ASC")).', $field));
         }
+        $this->assertUnique($qb, $field);
 
-        $isDesc = [] !== $parts && \str_ends_with($parts[0], ' DESC');
+        $isDesc = 'DESC' === \strtoupper($m[1]);
 
         if ($backward) {
             // walk away from the cursor, i.e. against the display order
             $qb->resetDQLPart('orderBy');
-            foreach ($parts ?: [$field.' ASC'] as $part) {
+            foreach ($parts as $part) {
                 [$expr, $dir] = \explode(' ', $part, 2);
                 $qb->addOrderBy($expr, 'DESC' === $dir ? 'ASC' : 'DESC');
             }
@@ -136,6 +138,20 @@ class CursorQueryPaginator extends AbstractPaginator
 
         // min(): limit + 1 must stay an int for PHP_INT_MAX
         $qb->setMaxResults(\min($limit, \PHP_INT_MAX - 1) + 1);
+    }
+
+    /** Rejects a root-entity field that is neither the sole identifier nor mapped unique; other expressions are trusted. */
+    private function assertUnique(QueryBuilder $qb, string $field): void
+    {
+        $roots = $qb->getRootAliases();
+        if (!\preg_match('/^(\w+)\.(\w+)$/', $field, $m) || ($roots[0] ?? null) !== $m[1]) {
+            return;
+        }
+
+        $meta = $qb->getEntityManager()->getClassMetadata($qb->getRootEntities()[0]);
+        if ($meta->hasField($m[2]) && [$m[2]] !== $meta->getIdentifierFieldNames() && !($meta->getFieldMapping($m[2])->unique ?? false)) {
+            throw new InvalidArgumentException(\sprintf('The "cursor_field" "%s" must be unique (identifier or unique column); a non-unique value skips rows between pages.', $field));
+        }
     }
 
     /**

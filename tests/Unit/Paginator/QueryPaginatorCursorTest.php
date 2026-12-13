@@ -13,6 +13,7 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\VarExporter\ProxyHelper;
 use Tests\Fixtures\Doctrine\DoctrineTestHelper;
 use Tests\Fixtures\Entity\Book;
+use Tests\Fixtures\Entity\Ranked;
 
 final class QueryPaginatorCursorTest extends TestCase
 {
@@ -382,5 +383,132 @@ final class QueryPaginatorCursorTest extends TestCase
         $this->assertSame([], $titles);
         $this->assertSame('0', $next);
         $this->assertNull($prev);
+    }
+
+    /**
+     * @return array{list<int>, ?string, ?string} codes of the page, next cursor, previous cursor
+     */
+    private function codes(QueryBuilder $qb, int $limit, ?string $cursor, string $field = 'r.code'): array
+    {
+        $next = $prev = null;
+        $pagination = $this->createStub(CursorPaginationInterface::class);
+        $pagination->method('getLimit')->willReturn($limit);
+        $pagination->method('getPosition')->willReturn($cursor);
+        $pagination->method('setNextCursor')->willReturnCallback(static function (?string $c) use (&$next): void {
+            $next = $c;
+        });
+        $pagination->method('setPreviousCursor')->willReturnCallback(static function (?string $c) use (&$prev): void {
+            $prev = $c;
+        });
+        $getter = 'r.code' === $field ? static fn (Ranked $r): mixed => $r->getCode() : static fn (Ranked $r): mixed => $r->getRank();
+        $results = (new CursorQueryPaginator())->paginate($qb, $pagination, ['cursor_field' => $field, 'cursor_getter' => $getter]);
+
+        return [\array_map(static fn (Ranked $r) => $r->getCode(), $results), $next, $prev];
+    }
+
+    /**
+     * Duplicate ranks, unique non-sequential codes.
+     */
+    private function rankedQb(string $dir): QueryBuilder
+    {
+        $em = DoctrineTestHelper::createEntityManager([Ranked::class]);
+        foreach ([[1, 50], [1, 10], [1, 40], [2, 30], [2, 20], [3, 60], [3, 70]] as [$rank, $code]) {
+            $em->persist(new Ranked($rank, $code));
+        }
+        $em->flush();
+
+        return $em->createQueryBuilder()->select('r')->from(Ranked::class, 'r')->orderBy('r.code', $dir);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function dirs(): iterable
+    {
+        yield 'asc' => ['ASC'];
+        yield 'desc' => ['DESC'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('dirs')]
+    public function testFullWalkForwardAndBackNoGapsNoDuplicates(string $dir): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+        $qb = $this->rankedQb($dir);
+        $expected = [10, 20, 30, 40, 50, 60, 70];
+        'DESC' === $dir && $expected = \array_reverse($expected);
+
+        $seen = [];
+        $pages = [];
+        $cursor = null;
+        do {
+            [$codes, $next, $prev] = $this->codes($qb, 3, $cursor);
+            $pages[] = [$codes, $prev];
+            $seen = [...$seen, ...$codes];
+            $cursor = $next;
+        } while (null !== $cursor);
+        $this->assertSame($expected, $seen);
+
+        // walk back from the last page via previous cursors
+        $back = $pages[\count($pages) - 1][0];
+        $prev = $pages[\count($pages) - 1][1];
+        while (null !== $prev) {
+            [$codes, , $prev] = $this->codes($qb, 3, $prev);
+            $back = [...$codes, ...$back];
+        }
+        $this->assertSame($expected, $back);
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('dirs')]
+    public function testDeletedCursorRowStillContinuesWithoutGaps(string $dir): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+        $qb = $this->rankedQb($dir);
+        [$first, $next] = $this->codes($qb, 3, null);
+        $em = $qb->getEntityManager();
+        $em->createQuery('DELETE '.Ranked::class.' r WHERE r.code = :c')->setParameter('c', (int) $next)->execute();
+
+        [$second] = $this->codes($qb, 3, $next);
+        $this->assertSame('ASC' === $dir ? [40, 50, 60] : [40, 30, 20], $second);
+    }
+
+    public function testRejectsNonUniqueCursorFieldEvenWhenSoleOrder(): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+        $em = DoctrineTestHelper::createEntityManager([Ranked::class]);
+        $qb = $em->createQueryBuilder()->select('r')->from(Ranked::class, 'r')->orderBy('r.rank', 'ASC');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->codes($qb, 2, null, 'r.rank');
+    }
+
+    public function testRejectsTieBreakerThatIsNotTheCursor(): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+        $em = DoctrineTestHelper::createEntityManager([Ranked::class]);
+        // ORDER BY rank, id with cursor "rank" used to skip every row sharing a rank
+        $qb = $em->createQueryBuilder()->select('r')->from(Ranked::class, 'r')->orderBy('r.rank', 'ASC')->addOrderBy('r.id', 'ASC');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->codes($qb, 2, null, 'r.rank');
+    }
+
+    public function testRejectsCursorFieldFollowedByExtraOrder(): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+        $em = DoctrineTestHelper::createEntityManager([Ranked::class]);
+        $qb = $em->createQueryBuilder()->select('r')->from(Ranked::class, 'r')->orderBy('r.code', 'ASC')->addOrderBy('r.id', 'ASC');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->codes($qb, 2, null);
+    }
+
+    public function testRejectsMissingOrderByBeforeAnyQuery(): void
+    {
+        $this->skipIfLazyGhostUnavailable();
+        $em = DoctrineTestHelper::createEntityManager([Ranked::class]);
+        $qb = $em->createQueryBuilder()->select('r')->from(Ranked::class, 'r');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->codes($qb, 2, null);
     }
 }
