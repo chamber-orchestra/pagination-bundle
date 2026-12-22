@@ -40,7 +40,7 @@
     "chamber-orchestra/view-bundle": "8.2.*",
     "doctrine/orm": "3.8.*",
     "doctrine/doctrine-bundle": "3.4.*",
-    "twig/twig": "^3.29 || ^4.0",
+    "twig/twig": "^3.29 || ^4.0@beta",
     "phpstan/phpstan": "^2.2",
     "friendsofphp/php-cs-fixer": "^3.95",
     "symfony/translation": "8.2.*",

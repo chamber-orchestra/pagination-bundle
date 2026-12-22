@@ -14,13 +14,22 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.5", "8.6"]
+        twig: [4]
+        include:
+          - php: "8.5"
+            twig: 3
+
     steps:
       - uses: actions/checkout@v6
 
-      - name: Setup PHP 8.5
+      - name: Setup PHP ${{ matrix.php }}
         uses: shivammathur/setup-php@v2
         with:
-          php-version: "8.5"
+          php-version: ${{ matrix.php }}
           tools: composer:v2
           coverage: none
 
@@ -33,12 +42,21 @@ jobs:
           path: |
             vendor
             ~/.composer/cache/files
-          key: ${{ runner.os }}-php-8.5-composer-${{ hashFiles('**/composer.lock') }}
+          key: ${{ runner.os }}-php-${{ matrix.php }}-twig-${{ matrix.twig }}-composer-${{ hashFiles('composer.json', 'composer.lock') }}
           restore-keys: |
-            ${{ runner.os }}-php-8.5-composer-
+            ${{ runner.os }}-php-${{ matrix.php }}-twig-${{ matrix.twig }}-composer-
 
-      - name: Install dependencies
+      - name: Install dependencies with Twig 4
+        if: matrix.twig == 4
         run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Resolve stable Twig 3 for compatibility tests
+        if: matrix.twig == 3
+        run: composer update "twig/twig:^3.29" --prefer-dist --no-progress --no-interaction
+
+      - name: Verify Twig major version
+        run: |
+          php -r 'require "vendor/autoload.php"; echo Twig\Environment::VERSION, PHP_EOL; exit(Twig\Environment::MAJOR_VERSION === (int) $argv[1] ? 0 : 1);' "${{ matrix.twig }}"
 
       - name: Audit resolved dependencies
         run: composer audit --locked --no-interaction
@@ -50,4 +68,5 @@ jobs:
         run: composer run-script analyse
 
       - name: Run PHP-CS-Fixer
+        if: matrix.php == '8.5' && matrix.twig == 4
         run: composer run-script cs-check
