@@ -29,7 +29,7 @@ final class QueryPaginatorCursorTest extends TestCase
         int $limit,
         ?string $cursor = null,
     ): CursorPaginationInterface {
-        $pagination = $this->createMock(CursorPaginationInterface::class);
+        $pagination = $this->createStub(CursorPaginationInterface::class);
         $pagination->method('getLimit')->willReturn($limit);
         $pagination->method('getPosition')->willReturn($cursor);
 
@@ -315,7 +315,7 @@ final class QueryPaginatorCursorTest extends TestCase
     private function page(QueryBuilder $qb, int $limit, ?string $cursor, string $dir = 'b.id'): array
     {
         $next = $prev = null;
-        $pagination = $this->createMock(CursorPaginationInterface::class);
+        $pagination = $this->createStub(CursorPaginationInterface::class);
         $pagination->method('getLimit')->willReturn($limit);
         $pagination->method('getPosition')->willReturn($cursor);
         $pagination->method('setNextCursor')->willReturnCallback(static function (?string $c) use (&$next): void {

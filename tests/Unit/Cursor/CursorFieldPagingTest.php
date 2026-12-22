@@ -16,8 +16,8 @@ final class CursorFieldPagingTest extends TestCase
 {
     public function testAutoResolvesCursorField(): void
     {
-        $qb = $this->createMock(QueryBuilder::class);
-        $pagination = $this->createMock(CursorPaginationInterface::class);
+        $qb = $this->createStub(QueryBuilder::class);
+        $pagination = $this->createStub(CursorPaginationInterface::class);
 
         $getter = static fn (object $entity): mixed => null;
         $resolver = $this->createMock(CursorFieldResolver::class);
@@ -40,8 +40,8 @@ final class CursorFieldPagingTest extends TestCase
 
     public function testSkipsWhenCursorFieldAlreadySet(): void
     {
-        $qb = $this->createMock(QueryBuilder::class);
-        $pagination = $this->createMock(CursorPaginationInterface::class);
+        $qb = $this->createStub(QueryBuilder::class);
+        $pagination = $this->createStub(CursorPaginationInterface::class);
 
         $resolver = $this->createMock(CursorFieldResolver::class);
         $resolver->expects($this->never())->method('resolve');
@@ -58,8 +58,8 @@ final class CursorFieldPagingTest extends TestCase
 
     public function testSkipsForNonCursorPagination(): void
     {
-        $qb = $this->createMock(QueryBuilder::class);
-        $pagination = $this->createMock(PaginationInterface::class);
+        $qb = $this->createStub(QueryBuilder::class);
+        $pagination = $this->createStub(PaginationInterface::class);
 
         $resolver = $this->createMock(CursorFieldResolver::class);
         $resolver->expects($this->never())->method('resolve');
@@ -77,7 +77,7 @@ final class CursorFieldPagingTest extends TestCase
     public function testSkipsForNonQueryBuilderTarget(): void
     {
         $target = ['item1', 'item2'];
-        $pagination = $this->createMock(CursorPaginationInterface::class);
+        $pagination = $this->createStub(CursorPaginationInterface::class);
 
         $resolver = $this->createMock(CursorFieldResolver::class);
         $resolver->expects($this->never())->method('resolve');
