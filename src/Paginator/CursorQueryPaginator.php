@@ -127,9 +127,10 @@ class CursorQueryPaginator extends AbstractPaginator
         }
 
         if (null !== $cursor) {
-            // Preserve filters already bound by the caller, including :cursor.
+            // Leave missing filter bindings for Doctrine to report, even for :cursor.
+            $dql = $qb->getDQL();
             $parameter = 'cursor';
-            for ($i = 1; null !== $qb->getParameter($parameter); ++$i) {
+            for ($i = 1; null !== $qb->getParameter($parameter) || \str_contains($dql, ':'.$parameter); ++$i) {
                 $parameter = 'cursor_'.$i;
             }
 

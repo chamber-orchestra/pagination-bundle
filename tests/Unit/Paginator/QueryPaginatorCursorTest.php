@@ -8,6 +8,7 @@ use ChamberOrchestra\PaginationBundle\Exception\InvalidArgumentException;
 use ChamberOrchestra\PaginationBundle\Pagination\CursorPaginationInterface;
 use ChamberOrchestra\PaginationBundle\Pagination\PaginationInterface;
 use ChamberOrchestra\PaginationBundle\Paginator\CursorQueryPaginator;
+use Doctrine\ORM\Query\QueryException;
 use Doctrine\ORM\QueryBuilder;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\VarExporter\ProxyHelper;
@@ -75,6 +76,27 @@ final class QueryPaginatorCursorTest extends TestCase
             self::assertSame(4, $qb->getParameter('cursor_1')?->getValue());
             self::assertCount(2, $qb->getParameters());
         }
+    }
+
+    public function testCursorNeverSuppliesAnUnboundFilterValue(): void
+    {
+        $em = DoctrineTestHelper::createEntityManager();
+        DoctrineTestHelper::seedBooks($em, ['a', '1', '1', 'b']);
+        $qb = $em->createQueryBuilder()
+            ->select('b')
+            ->from(Book::class, 'b')
+            ->where('b.title = :cursor')
+            ->orderBy('b.id', 'ASC');
+        $page = $this->createStub(CursorPaginationInterface::class);
+        $page->method('getLimit')->willReturn(2);
+        $page->method('getPosition')->willReturn('1');
+
+        $this->expectException(QueryException::class);
+        $this->expectExceptionMessage('Too few parameters');
+        (new CursorQueryPaginator())->paginate($qb, $page, [
+            'cursor_field' => 'b.id',
+            'cursor_getter' => static fn (Book $book): string => (string) $book->getId(),
+        ]);
     }
 
     public function testFirstPage(): void
