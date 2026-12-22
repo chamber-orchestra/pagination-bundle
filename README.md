@@ -47,6 +47,10 @@ return [
 
 ## Usage
 
+A Doctrine `Query` keeps its bound parameters and hints during pagination. The page window applies
+to a clone, leaving the original limit and offset intact. For an empty result, the range view supplies
+an empty `pages` list. Page totals use integer arithmetic even above the exact range of floating-point numbers.
+
 ### Array pagination
 
 ```php

@@ -42,7 +42,7 @@ class ExtendedPaginationType extends AbstractPaginationType
         $merged = \array_replace_recursive($view->vars, [
             'current' => $current,
             'previous' => $current - 1 > 0 ? $current - 1 : null,
-            'next' => $current + 1 > $pagesCount ? null : $current + 1,
+            'next' => $current < $pagesCount ? $current + 1 : null,
             'pagesCount' => $pagesCount,
             'elementsCount' => $pagination->getElementsCount(),
         ]);

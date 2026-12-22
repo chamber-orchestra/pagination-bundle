@@ -12,6 +12,40 @@ use Symfony\Component\HttpFoundation\RequestStack;
 
 final class RangeTypeTest extends TestCase
 {
+    public function testEmptyCollectionDoesNotOfferPhantomPageLinks(): void
+    {
+        $view = $this->rangeView(0, 1, 20);
+
+        self::assertSame([], $view->vars['pages']);
+        self::assertSame(0, $view->vars['pagesCount']);
+        self::assertNull($view->vars['previous']);
+        self::assertNull($view->vars['next']);
+    }
+
+    public function testLastPageDoesNotOverflowOrLoseIntegerPrecision(): void
+    {
+        $view = $this->rangeView(\PHP_INT_MAX, \PHP_INT_MAX, 1);
+
+        self::assertSame(\PHP_INT_MAX, $view->vars['pagesCount']);
+        self::assertSame([\PHP_INT_MAX - 2, \PHP_INT_MAX - 1, \PHP_INT_MAX], $view->vars['pages']);
+        self::assertSame(\PHP_INT_MAX, $view->vars['end']);
+        self::assertNull($view->vars['next']);
+    }
+
+    private function rangeView(int $count, int $position, int $limit): PaginationView
+    {
+        $pagination = $this->createStub(ExtendedPaginationInterface::class);
+        $pagination->method('getElementsCount')->willReturn($count);
+        $pagination->method('getLimit')->willReturn($limit);
+        $pagination->method('getPosition')->willReturn($position);
+        $view = new PaginationView();
+        (new RangeType(new RequestStack()))->buildView($view, $pagination, [
+            'page_range' => 3, 'parameter' => 'page', 'limit' => $limit,
+        ]);
+
+        return $view;
+    }
+
     public function testBuildViewCalculatesRanges(): void
     {
         $pagination = new class implements ExtendedPaginationInterface {

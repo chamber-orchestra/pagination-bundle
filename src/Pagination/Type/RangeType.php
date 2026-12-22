@@ -67,31 +67,21 @@ class RangeType extends AbstractPaginationType
             $pageRange = $pagesCount;
         }
 
-        $delta = (int) \ceil($pageRange / 2);
+        $proximity = \intdiv($pageRange, 2);
+        $delta = $pageRange - $proximity;
+        $offset = \min(\max(0, $current - $delta), $pagesCount - $pageRange);
+        $pages = 0 === $pageRange ? [] : \range($offset + 1, $offset + $pageRange);
 
-        if ($current - $delta > $pagesCount - $pageRange) {
-            $pages = \range($pagesCount - $pageRange + 1, $pagesCount);
-        } else {
-            if ($current - $delta < 0) {
-                $delta = $current;
-            }
-
-            $offset = $current - $delta;
-            $pages = \range($offset + 1, $offset + $pageRange);
-        }
-
-        $proximity = (int) \floor($pageRange / 2);
+        // Keep the existing inclusive start/end window without adding beyond PHP_INT_MAX.
         $startPage = $current - $proximity;
-        $endPage = $current + $proximity;
-
         if ($startPage < 1) {
-            $endPage = \min($endPage + (1 - $startPage), $pagesCount);
             $startPage = 1;
-        }
-
-        if ($endPage > $pagesCount) {
-            $startPage = \max($startPage - ($endPage - $pagesCount), 1);
+            $endPage = \min(1 + 2 * $proximity, $pagesCount);
+        } elseif ($pagesCount - $current < $proximity) {
+            $startPage = \max($pagesCount - 2 * $proximity, 1);
             $endPage = $pagesCount;
+        } else {
+            $endPage = $current + $proximity;
         }
 
         $view->vars = [
@@ -101,7 +91,7 @@ class RangeType extends AbstractPaginationType
             'start' => $startPage,
             'end' => $endPage,
             'previous' => $current - 1 > 0 ? $current - 1 : null,
-            'next' => $current + 1 <= $pagesCount ? $current + 1 : null,
+            'next' => $current < $pagesCount ? $current + 1 : null,
             'pages' => $pages,
             'parameter' => $options['parameter'],
             'limit' => $options['limit'],

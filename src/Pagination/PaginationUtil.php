@@ -68,6 +68,10 @@ class PaginationUtil
             throw new LogicException(\sprintf('Pagination of type %s should be marked as "extended" to use %s.', $pagination->getName(), __METHOD__));
         }
 
-        return (int) \ceil($pagination->getElementsCount() / $pagination->getLimit());
+        $count = $pagination->getElementsCount();
+        $limit = $pagination->getLimit();
+
+        // Avoid rounding large counts to a float, or overflowing count + limit - 1.
+        return \intdiv($count, $limit) + (int) ($count % $limit > 0);
     }
 }
