@@ -583,4 +583,27 @@ final class QueryPaginatorCursorTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->codes($qb, 2, null);
     }
+
+    public function testIndexedResultsStayListsAndLowercaseDescendingReversesCorrectly(): void
+    {
+        $qb = $this->rankedQb('desc')->indexBy('r', 'r.code');
+        self::assertSame([[70, 60], '60', null], $this->codes($qb, 2, null));
+        self::assertSame([[50, 40], '40', 'before:50'], $this->codes($qb, 2, '60'));
+        self::assertSame([[50, 40], '40', 'before:50'], $this->codes($qb, 2, 'before:30'));
+    }
+
+    public function testCursorGetterOnlyReadsEdgesNeededForLinks(): void
+    {
+        $qb = $this->rankedQb('ASC');
+        foreach ([[10, null, []], [2, null, [20]], [2, '50', [60]], [1, '30', [40]], [2, 'before:30', [20]]] as [$limit, $cursor, $expected]) {
+            $calls = [];
+            (new CursorQueryPaginator())->paginate($qb, $this->createCursorPagination($limit, $cursor), [
+                'cursor_field' => 'r.code',
+                'cursor_getter' => static function (Ranked $row) use (&$calls): int {
+                    return $calls[] = $row->getCode();
+                },
+            ]);
+            self::assertSame($expected, $calls);
+        }
+    }
 }

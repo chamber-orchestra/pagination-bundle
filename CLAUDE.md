@@ -102,7 +102,7 @@ vendor/bin/php-cs-fixer fix
 
 **QueryPaginator** (`src/Paginator/QueryPaginator.php`): Supports `Query` and `QueryBuilder` (when `Doctrine\ORM\Tools\Pagination\Paginator` exists). Sets `firstResult`/`maxResults` on the query. Respects `HINT_FETCH_JOIN_COLLECTION` query hint to control join collection behavior. Wraps results in `Doctrine\ORM\Tools\Pagination\Paginator`.
 
-**CursorQueryPaginator** (`src/Paginator/CursorQueryPaginator.php`): Supports `QueryBuilder` + `CursorPaginationInterface`. Requires `cursor_field` and `cursor_getter` (Closure) in options. Applies cursor filter as a `WHERE` clause (using `>` or `<` depending on ASC/DESC order). Fetches `limit+1` results to detect next page existence. Sets `nextCursor` and `previousCursor` on the pagination object, then strips the extra result before returning.
+**CursorQueryPaginator** (`src/Paginator/CursorQueryPaginator.php`): Supports `QueryBuilder` + `CursorPaginationInterface`. Requires `cursor_field` and `cursor_getter` (Closure) in options. Applies cursor filter as a `WHERE` clause (using `>` or `<` depending on ASC/DESC order). Fetches `limit+1` results to detect next page existence. Drops the extra result and normalizes indexed rows into a list in display order. Read only the edges needed for the previous and next cursors. Test indexed results and lowercase descending order in both directions.
 
 ### Doctrine Cursor Integration
 

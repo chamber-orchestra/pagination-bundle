@@ -71,7 +71,7 @@ class CursorQueryPaginator extends AbstractPaginator
         $target->setFirstResult(null);
         $this->applyCursor($target, $cursorField, $cursor, $limit, $backward);
 
-        /** @var list<object> $results */
+        /** @var array<array-key, object> $results */
         $results = $target->getQuery()->getResult();
         $hasMore = \count($results) > $limit;
 
@@ -79,24 +79,19 @@ class CursorQueryPaginator extends AbstractPaginator
             \array_pop($results);
         }
 
-        if ($backward) {
-            // the backward query ran in reversed order: restore the display order
-            $results = \array_reverse($results);
-        }
-
-        if (\count($results) > 0) {
-            $first = $results[0];
-            $last = $results[\count($results) - 1];
-
-            /** @var \Stringable|string $firstId */
-            $firstId = $cursorGetter($first);
-            /** @var \Stringable|string $lastId */
-            $lastId = $cursorGetter($last);
-
-            // after a backward step there is always a later page (the one we came from)
+        // INDEX BY may hydrate an associative array. Expose a list in display order.
+        $results = \array_values($backward ? \array_reverse($results) : $results);
+        if ([] !== $results) {
             $hasPrevious = $backward ? $hasMore : null !== $cursor;
+            $hasNext = $backward || $hasMore;
+            /** @var \Stringable|string|int|null $firstId */
+            $firstId = $hasPrevious ? $cursorGetter($results[0]) : null;
+            /** @var \Stringable|string|int|null $lastId */
+            $lastId = $hasNext
+                ? ($hasPrevious && 1 === \count($results) ? $firstId : $cursorGetter($results[\count($results) - 1]))
+                : null;
             $pagination->setPreviousCursor($hasPrevious ? self::BEFORE.$firstId : null);
-            $pagination->setNextCursor($backward || $hasMore ? (string) $lastId : null);
+            $pagination->setNextCursor($hasNext ? (string) $lastId : null);
         } elseif (null !== $cursor) {
             // stale/deleted cursor or past the last row: keep a way back to where the cursor points
             $pagination->setPreviousCursor($backward ? null : self::BEFORE.$cursor);
@@ -110,7 +105,7 @@ class CursorQueryPaginator extends AbstractPaginator
     {
         $parts = $this->orderParts($qb);
         // single-value cursor: the ONLY sort must be the cursor field, otherwise rows are skipped/repeated
-        if (1 !== \count($parts) || !\preg_match('/^'.\preg_quote($field, '/').' (ASC|DESC)$/i', $parts[0], $m)) {
+        if (1 !== \count($parts) || !\preg_match('/^'.\preg_quote($field, '/').' (ASC|DESC)$/iD', $parts[0], $m)) {
             throw new InvalidArgumentException(\sprintf('Cursor pagination requires the query to be ordered by exactly one expression, the unique "cursor_field" "%s" (e.g. ->orderBy("%1$s", "ASC")).', $field));
         }
         $this->assertUnique($qb, $field);
@@ -120,10 +115,7 @@ class CursorQueryPaginator extends AbstractPaginator
         if ($backward) {
             // walk away from the cursor, i.e. against the display order
             $qb->resetDQLPart('orderBy');
-            foreach ($parts as $part) {
-                [$expr, $dir] = \explode(' ', $part, 2);
-                $qb->addOrderBy($expr, 'DESC' === $dir ? 'ASC' : 'DESC');
-            }
+            $qb->addOrderBy($field, $isDesc ? 'ASC' : 'DESC');
         }
 
         if (null !== $cursor) {

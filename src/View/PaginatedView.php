@@ -18,6 +18,20 @@ use Symfony\Component\Serializer\Normalizer\NormalizerInterface;
 
 class PaginatedView extends DataView
 {
+    private const array HEADER_NAMES = [
+        'current' => 'Current',
+        'limit' => 'Limit',
+        'parameter' => 'Parameter',
+        'pagesCount' => 'Pages-Count',
+        'elementsCount' => 'Elements-Count',
+        'previous' => 'Previous',
+        'next' => 'Next',
+        'cursor' => 'Cursor',
+        'pages' => 'Pages',
+        'start' => 'Start',
+        'end' => 'End',
+    ];
+
     /** @var array<string, mixed> */
     public array $metadata;
 
@@ -44,8 +58,7 @@ class PaginatedView extends DataView
     {
         $headers = [];
         foreach ($this->metadata as $key => $value) {
-            $replaced = \preg_replace('/[A-Z]([A-Z](?![a-z]))*/', '-$0', $key) ?? $key;
-            $key = \trim(\ucwords($replaced), '-');
+            $key = self::HEADER_NAMES[$key] ?? \trim(\ucwords(\preg_replace('/[A-Z]([A-Z](?![a-z]))*/', '-$0', $key) ?? $key), '-');
             $headers['Pagination-'.$key] = $value;
             $headers['X-Pagination-'.$key] = $value;
         }

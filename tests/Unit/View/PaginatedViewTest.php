@@ -114,4 +114,17 @@ final class PaginatedViewTest extends TestCase
         $this->assertSame('0', $headers['Pagination-Has_previous_page']);
         $this->assertArrayNotHasKey('Pagination-Before', $headers);
     }
+
+    public function testHeadersKeepAliasesCustomNamesAndLastValueOnCollision(): void
+    {
+        $pagination = $this->createStub(PaginationInterface::class);
+        $pagination->method('createView')->willReturn(new PaginationView());
+        $view = new PaginatedView([], $pagination, static fn ($v) => $v);
+        $view->metadata = ['pagesCount' => 3, 'next' => false, 'customURL' => 'ok', 'PagesCount' => null, 'cursor' => '0'];
+        $headers = $view->getHeaders();
+        self::assertArrayNotHasKey('Pagination-Pages-Count', $headers);
+        self::assertSame('0', $headers['Pagination-Next']);
+        self::assertSame('ok', $headers['X-Pagination-Custom-URL']);
+        self::assertSame('0', $headers['X-Pagination-Cursor']);
+    }
 }

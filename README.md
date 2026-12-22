@@ -225,6 +225,8 @@ The `pagination`, `range`, and `ExtendedPaginationType` types accept `page`, `li
 
 The `CursorType` accepts `cursor` (?string), and `limit` (int, default 12). It requires a `QueryBuilder` target with an `orderBy` clause, and the `cursor_field` + `cursor_getter` (`\Closure`) paginator options (auto-resolved for ULID entities).
 
+Cursor pagination returns a list in display order even when the builder uses `INDEX BY`. Use a side-effect-free `cursor_getter`. It runs only for the edges needed to build links and can run once for a single row shared by both links.
+
 ## Development
 
 ```bash
