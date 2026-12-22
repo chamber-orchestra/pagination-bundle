@@ -127,14 +127,20 @@ class CursorQueryPaginator extends AbstractPaginator
         }
 
         if (null !== $cursor) {
+            // Preserve filters already bound by the caller, including :cursor.
+            $parameter = 'cursor';
+            for ($i = 1; null !== $qb->getParameter($parameter); ++$i) {
+                $parameter = 'cursor_'.$i;
+            }
+
             // forward in DESC order and backward in ASC order both mean "smaller than the cursor"
             $expr = $isDesc !== $backward
-                ? $qb->expr()->lt($field, ':cursor')
-                : $qb->expr()->gt($field, ':cursor');
+                ? $qb->expr()->lt($field, ':'.$parameter)
+                : $qb->expr()->gt($field, ':'.$parameter);
 
             $qb
                 ->andWhere($expr)
-                ->setParameter('cursor', ...$this->bindable($qb, $field, $cursor));
+                ->setParameter($parameter, ...$this->bindable($qb, $field, $cursor));
         }
 
         // min(): limit + 1 must stay an int for PHP_INT_MAX

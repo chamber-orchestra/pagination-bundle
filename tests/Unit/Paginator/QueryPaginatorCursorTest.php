@@ -48,6 +48,35 @@ final class QueryPaginatorCursorTest extends TestCase
         $this->assertFalse($paginator->supports('nope', $cursorPagination));
     }
 
+    public function testCursorKeepsExistingQueryParametersInBothDirections(): void
+    {
+        $em = DoctrineTestHelper::createEntityManager();
+        DoctrineTestHelper::seedBooks($em, ['A', 'A', 'A', 'A', 'B']);
+        $qb = $em->createQueryBuilder()
+            ->select('b')
+            ->from(Book::class, 'b')
+            ->where('b.title = :cursor')
+            ->andWhere('b.id <= :cursor_1')
+            ->setParameter('cursor', 'A')
+            ->setParameter('cursor_1', 4)
+            ->orderBy('b.id', 'ASC');
+
+        $paginator = new CursorQueryPaginator();
+        foreach (['1', 'before:4'] as $position) {
+            $page = $this->createStub(CursorPaginationInterface::class);
+            $page->method('getLimit')->willReturn(2);
+            $page->method('getPosition')->willReturn($position);
+            $results = $paginator->paginate($qb, $page, [
+                'cursor_field' => 'b.id',
+                'cursor_getter' => static fn (Book $book): string => (string) $book->getId(),
+            ]);
+            self::assertSame([2, 3], \array_map(static fn (Book $book): ?int => $book->getId(), $results));
+            self::assertSame('A', $qb->getParameter('cursor')?->getValue());
+            self::assertSame(4, $qb->getParameter('cursor_1')?->getValue());
+            self::assertCount(2, $qb->getParameters());
+        }
+    }
+
     public function testFirstPage(): void
     {
         $this->skipIfLazyGhostUnavailable();
