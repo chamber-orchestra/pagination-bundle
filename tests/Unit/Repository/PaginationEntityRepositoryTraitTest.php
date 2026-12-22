@@ -109,6 +109,20 @@ final class PaginationEntityRepositoryTraitTest extends TestCase
         $this->assertNull($criteria->getMaxResults());
     }
 
+    public function testListByWithoutCriteriaCallsTheRepositoryWithAnEmptyArray(): void
+    {
+        $repository = new class {
+            use PaginationEntityRepositoryTrait;
+
+            public function findBy(array $criteria, ?array $orderBy, ?int $limit): array
+            {
+                return [$criteria, $orderBy, $limit];
+            }
+        };
+
+        self::assertSame([[], null, null], $repository->listBy());
+    }
+
     public function testListByWithArrayCriteriaUsesFindBy(): void
     {
         $criteria = ['status' => 'active'];

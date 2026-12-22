@@ -51,6 +51,47 @@ final class QueryPaginatorTest extends TestCase
         $this->assertSame(['C', 'D'], \array_map(fn (Book $book) => $book->getTitle(), \iterator_to_array($result)));
     }
 
+    public function testDirectQueryKeepsBoundFiltersAndHintsWithoutChangingItsWindow(): void
+    {
+        $em = DoctrineTestHelper::createEntityManager();
+        DoctrineTestHelper::seedBooks($em, ['A', 'B', 'A', 'B']);
+        $query = $em->createQueryBuilder()
+            ->select('b')
+            ->from(Book::class, 'b')
+            ->where('b.title = :group')
+            ->orderBy('b.id', 'ASC')
+            ->setParameter('group', 'A')
+            ->getQuery()
+            ->setHint(QueryPaginator::HINT_FETCH_JOIN_COLLECTION, true)
+            ->setHint(Query::HINT_READ_ONLY, true)
+            ->setFirstResult(10)
+            ->setMaxResults(20);
+
+        $page = $this->createStub(PaginationInterface::class);
+        $page->method('getPosition')->willReturn(2);
+        $page->method('getLimit')->willReturn(1);
+        $paginator = new class extends QueryPaginator {
+            public bool $joins = false;
+
+            protected function createPaginator(Query $query, bool $fetchJoinCollection): Paginator
+            {
+                $this->joins = $fetchJoinCollection;
+
+                return parent::createPaginator($query, $fetchJoinCollection);
+            }
+        };
+
+        $em->clear();
+        $books = \iterator_to_array($paginator->paginate($query, $page));
+        self::assertTrue($paginator->joins);
+        self::assertCount(1, $books);
+        self::assertSame(3, $books[0]->getId());
+        self::assertTrue($em->getUnitOfWork()->isReadOnly($books[0]));
+        self::assertSame(10, $query->getFirstResult());
+        self::assertSame(20, $query->getMaxResults());
+        self::assertSame('A', $query->getParameter('group')?->getValue());
+    }
+
     public function testCountWithQuery(): void
     {
         $this->skipIfLazyGhostUnavailable();

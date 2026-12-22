@@ -34,7 +34,12 @@ class QueryPaginator extends AbstractPaginator
         $query = $target instanceof QueryBuilder ? $target->getQuery() : $target;
         \assert($query instanceof Query);
         if ($target === $query) {
-            $query = clone $query;
+            // Doctrine resets bindings and hints in AbstractQuery::__clone().
+            $query = clone $target;
+            $query->setParameters(clone $target->getParameters());
+            foreach ($target->getHints() as $name => $value) {
+                $query->setHint($name, $value);
+            }
         }
 
         $query

@@ -46,7 +46,7 @@ trait PaginationEntityRepositoryTrait
             return $this->matching($criteria);
         }
 
-        return $this->findBy($criteria, $orderBy, $pagination);
+        return $this->findBy($criteria ?? [], $orderBy, $pagination);
     }
 
     protected function paginate(mixed $target, PaginationInterface $pagination, array $options = []): iterable
