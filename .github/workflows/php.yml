@@ -52,7 +52,7 @@ jobs:
 
       - name: Resolve stable Twig 3 for compatibility tests
         if: matrix.twig == 3
-        run: composer update "twig/twig:^3.29" --prefer-dist --no-progress --no-interaction
+        run: composer update --prefer-stable "twig/twig:^3.29" --prefer-dist --no-progress --no-interaction
 
       - name: Verify Twig major version
         run: |
