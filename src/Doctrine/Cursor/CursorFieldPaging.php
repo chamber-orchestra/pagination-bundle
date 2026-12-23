@@ -21,6 +21,7 @@ readonly class CursorFieldPaging implements PagingInterface
     public function __construct(
         private PagingInterface $inner,
         private CursorFieldResolver $resolver,
+        private bool $composite = false,
     ) {
     }
 
@@ -31,10 +32,13 @@ readonly class CursorFieldPaging implements PagingInterface
      */
     public function paginate(mixed $target, PaginationInterface $pagination, array $options = []): iterable
     {
+        $settings = $options['sql_cursor'] ?? [];
+        $composite = \is_array($settings) && ($settings['composite'] ?? $this->composite);
         if (
             $pagination instanceof CursorPaginationInterface
             && $target instanceof QueryBuilder
             && !isset($options['cursor_field'])
+            && !($composite && \count(CompositeOrder::parts($target)) > 1)
         ) {
             $options = \array_merge($options, $this->resolver->resolve($target));
         }

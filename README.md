@@ -10,6 +10,13 @@
 
 Symfony bundle for paginating arrays, Doctrine ORM repositories, and Doctrine ORM queries. Ships with a type-based pagination factory, built-in paginators, and Twig rendering helpers.
 
+## Unreleased
+
+Doctrine now supports [composite cursors](#composite-doctrine-cursors), distinct
+root pagination over joins and cached totals for extended cursors. The optional
+Elasticsearch adapter supports [bidirectional search](#elasticsearch-in-one-search)
+and [point-in-time snapshots](#elasticsearch-snapshots-across-http-requests).
+
 ## 8.2.5 — Cursor pages
 
 Forward and backward cursor pages return items in display order even when Doctrine indexes the result. Pagination retains filters and query hints. Empty results omit navigation links and page totals use integer arithmetic.
@@ -21,7 +28,7 @@ Forward and backward cursor pages return items in display order even when Doctri
 - **Type-based pagination** — `PaginationType` (basic next/prev), `RangeType` (numbered page links with surrounding range), and `ExtendedPaginationType` (next/prev with total counts)
 - **Cursor-based pagination** — `CursorType` for keyset pagination using a single cursor value with direction derived from QueryBuilder `orderBy`
 - **Auto-resolved cursor fields** — ULID entities automatically resolve `cursor_field` and `cursor_getter` from Doctrine metadata
-- **Built-in paginators** — `ArrayPaginator`, `EntityRepositoryPaginator`, `QueryPaginator`, and `CursorQueryPaginator`
+- **Built-in paginators** — `ArrayPaginator`, `EntityRepositoryPaginator`, `QueryPaginator`, `CursorQueryPaginator` and `ElasticsearchPaginator`
 - **Extended pagination** — optional total element count and page count computation for API metadata
 - **Twig integration** — `render_pagination()` function with an overridable sliding template
 - **Repository trait** — `PaginationEntityRepositoryTrait` adds `list` / `listBy` helpers to Doctrine repositories
@@ -53,7 +60,9 @@ return [
 
 ## Optional count cache and Elasticsearch
 
-Available on this development branch. Both features default to disabled.
+Count caching, composite SQL cursors, Elasticsearch, reverse search and managed
+snapshots are opt-in. Distinct root pagination for joined queries defaults to
+enabled. The following example enables caching, composite ordering and search.
 Set application defaults in Symfony. Pass overrides in the third argument
 of `PagingInterface::paginate()`. Each override applies only to that call.
 Keep these settings in server code. Never forward request parameters as the options array.
@@ -64,8 +73,15 @@ chamber_orchestra_pagination:
     count_cache:
         enabled: true
         ttl: 60
+    sql_cursor:
+        composite: true
+        distinct_joins: true
     elasticsearch:
         enabled: true
+        backward: true
+        tie_breaker: null     # Set per index unless all indices share a unique field.
+        pit: false
+        pit_keep_alive: 1m
         max_result_window: 10000
         # Omit track_total_hits for automatic selection.
 ~~~
@@ -73,7 +89,7 @@ chamber_orchestra_pagination:
 ### Cache only the Doctrine count
 
 Use a numbered extended type such as `RangeType` with a Doctrine repository,
-query or query builder. The Symfony `cache.app` pool stores the integer total.
+query or query builder, or use `ExtendedCursorType` with a query builder. The Symfony `cache.app` pool stores the integer total.
 A cache hit still runs the page query. Without a key each call gets a live count.
 
 ~~~php
@@ -91,7 +107,7 @@ $items = $paging->paginate($qb, $page, [
 $total = $page->getElementsCount();
 ~~~
 
-- Use a distinct key for each connection, dataset, tenant, effective access scope and normalized set of filters. Include the user ID for user-specific results. Exclude page number and limit. The bundle cannot infer authorization or implicit database filters. Omit the key whenever isolation is uncertain.
+- Use a distinct key for each connection, dataset, tenant, effective access scope and normalized set of filters. Include the user ID for user-specific results. Exclude page number, cursor and limit. The bundle cannot infer authorization or implicit database filters. Omit the key whenever isolation is uncertain.
 - The TTL is in seconds and must be positive. Cached totals can lag behind inserts, deletes and permission changes. Change the revision in the key after relevant writes or use `['count_cache' => false]` for a fresh count. Bypassing the cache leaves existing entries intact.
 - With caching enabled globally, `['count_cache' => ['key' => $key]]` inherits the configured TTL. The standard Doctrine cursor and array paths never use this cache.
 - Run `php -d opcache.enable_cli=1 -d opcache.jit=off benchmark/CountCacheProfile.php` with development dependencies installed. This compares 31 timed page loads for each mode with SQLite in memory, 50,000 rows, an unindexed filter and a warm Symfony ArrayAdapter. Measure again with your database, indexes and cache backend.
@@ -107,17 +123,21 @@ aggregations. Directly serializing that whole page could expose private fields.
 use ChamberOrchestra\PaginationBundle\Elasticsearch\ElasticsearchSearch;
 use ChamberOrchestra\PaginationBundle\Pagination\Type\CursorType;
 
-// $params contains an authorized query. Include a unique final sort field.
-$params['body']['sort'] = [['created_at' => 'desc'], ['product_id' => 'asc']];
+// $params contains an authorized query. The adapter will append product_id.
+$params['body']['sort'] = [['created_at' => 'desc']];
 $search = new ElasticsearchSearch(
     $params,
     static fn (array $request): array => $client->search($request)->asArray(),
 );
 $page = $factory->create(CursorType::class, ['limit' => 50, 'max_limit' => 100]);
 $result = $paging->paginate($search, $page, [
-    'elasticsearch' => ['enabled' => true, 'track_total_hits' => false],
+    'elasticsearch' => [
+        'enabled' => true, 'track_total_hits' => false,
+        'backward' => true, 'tie_breaker' => 'product_id', 'pit' => false,
+    ],
 ]);
 $next = $page->getNextCursor();
+$previous = $page->getPreviousCursor();
 $facets = $result->page['aggregations'] ?? [];
 
 // Optional ViewBundle 8.2.4+ projection of the visible hits.
@@ -125,10 +145,54 @@ return $projection->elasticsearchResponse($result->page, $paths);
 ~~~
 
 - Set `['elasticsearch' => false]` to reject search on this call. Pass `true` to enable search with the remaining defaults. Individual settings can override the application configuration, including `max_result_window`. The default window is 10,000. Match the index setting. Requests beyond it fail before the callback.
-- Numbered pages use `from` and `size`. Forward cursors request one extra hit, remove it from the result, and use the last visible hit's complete `sort` tuple as `search_after`. The next cursor is JSON. URL-encode it as a query parameter. Use non-sensitive sort values and validate the caller's permissions on every page. The cursor conveys no authorization. Backward navigation is unavailable.
-- Preserve query and sort order across calls. For a stable snapshot, manage a point in time (PIT) in the application, propagate the latest `pit_id` and close the PIT when finished. See [Elasticsearch pagination](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results).
+- Numbered pages use `from` and `size`. Cursors fetch one extra hit and use the full `sort` tuple of the last visible hit for `search_after`. With `backward: true` the previous link uses `before:` and the first visible tuple. The adapter reverses the sort, fetches the page and restores display order. Use field sorts for this mode. Script, geo-distance and `_doc` sorts cannot be reversed.
+- Use a unique, non-null field with doc values across the whole result set. The bundle appends `tie_breaker` ascending if absent. Set it to `null` to disable automatic insertion on one call. A duplicate tuple at the page boundary raises an exception. This check cannot prove global uniqueness.
+- Keep the query, sort, page size, access scope and snapshot stable across calls. URL-encode cursors. They contain readable values and grant no permissions. Recheck authorization on every request.
 - Automatic tracking requests exact totals for `RangeType`, `ExtendedPaginationType` and `ExtendedCursorType`. Basic and cursor pages default to `track_total_hits: false`. Use `true` for an exact total or override with `null` to restore automatic selection. Disabling tracking for an extended page raises an exception. Timeouts, failed shards, malformed hits, early termination and lower bounds for exact totals are rejected.
 - The adapter uses decoded pages. For raw JSON projection without pagination processing, pass the client's `asString()` response to [ViewBundle](https://github.com/chamber-orchestra/view-bundle/blob/v8.2.4/README.md#elasticsearch-search-pages).
+
+### Elasticsearch snapshots across HTTP requests
+
+For a changing index, enable a [point in time](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results).
+Pass a dedicated `PointInTime` to `ElasticsearchSearch`. The following example uses
+application callbacks to open and close the snapshot. `$savedId` is null on
+the first page. On continuation, restore it from trusted server-side storage
+scoped to this user, query, authorization context and navigation session.
+
+~~~php
+use ChamberOrchestra\PaginationBundle\Elasticsearch\ElasticsearchSearch;
+use ChamberOrchestra\PaginationBundle\Elasticsearch\PointInTime;
+
+$pit = new PointInTime(
+    static fn (array $request): string => $client->openPointInTime($request)->asArray()['id'],
+    static function (string $id) use ($client): void {
+        $client->closePointInTime(['body' => ['id' => $id]]);
+    },
+    $savedId,
+);
+$search = new ElasticsearchSearch(
+    ['index' => 'products', 'body' => ['query' => $authorizedQuery, 'sort' => [['rank' => 'desc']]]],
+    static fn (array $request): array => $client->search($request)->asArray(),
+    $pit,
+);
+$result = $paging->paginate($search, $page, [
+    'elasticsearch' => [
+        'enabled' => true, 'backward' => true, 'tie_breaker' => null,
+        'pit' => true, 'pit_keep_alive' => '2m',
+    ],
+]);
+$latestId = $pit->id(); // Persist for the next request, or clear storage if null.
+~~~
+
+The adapter opens the PIT on the first cursor page, uses the latest returned
+`pit_id` and includes `_shard_doc` for deterministic ordering. A continuation
+without its snapshot fails. Restart from page one if the PIT expires. Keep
+identifiers out of public cursors, logs and projected metadata. Search failure
+or a page with no navigation links triggers a close. Backward navigation may
+keep the last page linked. Call `$pit->close()` when the user finishes or in
+`finally` after a batch traversal. An abandoned snapshot expires after the TTL.
+Manual `body.pit` is also supported with `pit: false`. The application then owns
+renewal and cleanup. Numbered pages never open a managed PIT.
 
 ## Usage
 
@@ -223,9 +287,38 @@ public function list(EntityManagerInterface $em, Paging $paging, PaginationFacto
 
 ### Cursor-based pagination
 
-> **Behaviour (8.2.x):** the previous cursor is now `before:<id>` (the next cursor stays a plain `<id>`, so existing forward links keep working; an id that itself starts with `before:` cannot be a plain cursor). The query must be ordered by exactly one expression, the `cursor_field` (ASC or DESC), and a root-entity `cursor_field` must be the identifier or a NOT NULL unique column (a column-level `unique` or a one-column, non-partial `#[ORM\UniqueConstraint]`); a nullable column or a partial constraint/index (`where`) is rejected; a missing `orderBy`, an extra tie-breaker sort (`rank, id`) or a non-unique field throws `InvalidArgumentException` before any query runs (composite cursors are not supported). Old previous-links (plain ids) now mean "after id" as before. Page-number types: `page < 1` is page 1; options `max_page` (default 1000000), `max_offset` and `max_limit` (default none) reject out-of-range input before any query runs (no huge SQL `OFFSET`). A `page` above `max_page`/`max_offset` throws `PageOutOfRangeException` (subclass of `InvalidOptionsException`) that implements `HttpExceptionInterface` with status 404, so a request such as `?page=99999999` becomes a 404 page, not a 500; catch it if you prefer an empty page. An invalid `limit` still throws plain `InvalidOptionsException`. Cursor pagination: `limit` up to `PHP_INT_MAX` is safe (no float overflow); an empty page with a cursor still sets a way back: after a forward cursor `X` the previous cursor is `before:X` (next is null), after `before:X` the next cursor is `X` (previous is null).
+For a single field, order by the unique `cursor_field` with an explicit
+`ASC` or `DESC`. Use the sole identifier or a non-null unique column. A
+single-column non-partial unique constraint also works. The next link is a
+plain ID and the previous link is `before:<id>`. Reserve the `before:` prefix.
+An empty SQL continuation keeps a link back. An empty first page clears both
+links. The builder's filters, offsets and limits remain unchanged on the caller.
 
-Cursor pagination uses a single `cursor` value instead of page numbers, providing stable results and efficient queries for large datasets. The pagination direction (forward/backward) is derived from the QueryBuilder's `orderBy` clause.
+For numbered pagination, `page < 1` maps to page one. `max_page` defaults to
+1,000,000. `max_offset` and `max_limit` are optional. Pages outside the configured
+bounds raise `PageOutOfRangeException` (HTTP 404). Invalid limits raise
+`InvalidOptionsException`.
+
+#### Composite Doctrine cursors
+
+~~~php
+use ChamberOrchestra\PaginationBundle\Pagination\Type\ExtendedCursorType;
+
+$qb->orderBy('p.createdAt', 'DESC')->addOrderBy('p.id', 'DESC');
+$page = $factory->create(ExtendedCursorType::class, ['limit' => 50]);
+$rows = $paging->paginate($qb, $page, [
+    'sql_cursor' => ['composite' => true, 'distinct_joins' => true],
+    'count_cache' => ['enabled' => true, 'key' => $authorizedScopeKey, 'ttl' => 30],
+]);
+$meta = $page->createView()->vars;
+~~~
+
+- Use 2–16 distinct, non-null, mapped root fields with explicit directions. Mixed directions work. End with a unique column such as `id`. Avoid enum properties, computed expressions and fields from joined tables. The bundle reads edge values from Doctrine metadata. No custom getter is needed. Index the filter and ordering columns for your workload.
+- Forward links carry a JSON tuple. Backward links prefix it with `before:`. URL-encode the complete token. Use public sort values and reapply authorization filters on every request. Use the same order and filters for both directions.
+- With joins, Doctrine selects distinct root IDs before hydrating the page. Set `distinct_joins` to `false` only if the join produces at most one row per root. Otherwise SQL limits can truncate the page.
+- `CursorType` skips the count. `ExtendedCursorType` counts all matching roots before the cursor predicate. Its view includes `elementsCount` and `pagesCount`. A cached count requires a trusted scope key as described above. Rows remain live.
+
+#### Single-field Doctrine cursors
 
 ```php
 use ChamberOrchestra\PaginationBundle\Paging;
@@ -262,7 +355,7 @@ public function list(
         //   "cursor": "42",
         //   "limit": 20,
         //   "next": "62",
-        //   "previous": "43"
+        //   "previous": "before:43"
         // }
     ];
 }
@@ -305,10 +398,11 @@ Default templates are in `src/Resources/views/` and can be overridden in your ap
 | `range` | Numbered page links with configurable range | `current`, `pagesCount`, `elementsCount`, `startPage`, `endPage`, `previous`, `next`, `pages`, `pageParameter`, `limit` |
 | `ExtendedPaginationType` | Next/previous with total counts | `current`, `previous`, `next`, `pagesCount`, `elementsCount` |
 | `CursorType` | Cursor-based (keyset) pagination | `cursor`, `limit`, `next`, `previous` |
+| `ExtendedCursorType` | Cursor navigation with totals | `cursor`, `limit`, `next`, `previous`, `elementsCount`, `pagesCount` |
 
 The `pagination`, `range`, and `ExtendedPaginationType` types accept `page`, `limit` (default 12), `page_parameter`, and `extended` options. The `range` type additionally accepts `page_range` (default 8).
 
-The `CursorType` accepts `cursor` (?string), and `limit` (int, default 12). It requires a `QueryBuilder` target with an `orderBy` clause, and the `cursor_field` + `cursor_getter` (`\Closure`) paginator options (auto-resolved for ULID entities).
+Both cursor types accept `cursor` (optional string) and `limit` (default 12). Use a sorted Doctrine query builder or an enabled `ElasticsearchSearch`.
 
 Cursor pagination returns a list in display order even when the builder uses `INDEX BY`. Use a side-effect-free `cursor_getter`. It runs only for the edges needed to build links and can run once for a single row shared by both links.
 

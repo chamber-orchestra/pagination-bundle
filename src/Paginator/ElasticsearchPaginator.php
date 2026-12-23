@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ChamberOrchestra\PaginationBundle\Paginator;
 
+use ChamberOrchestra\PaginationBundle\Elasticsearch\CursorSort;
 use ChamberOrchestra\PaginationBundle\Elasticsearch\ElasticsearchResult;
 use ChamberOrchestra\PaginationBundle\Elasticsearch\ElasticsearchSearch;
 use ChamberOrchestra\PaginationBundle\Exception\InvalidOptionsException;
@@ -17,10 +18,12 @@ final class ElasticsearchPaginator extends AbstractPaginator
 {
     private const int MAX_CURSOR_BYTES = 8192;
 
+    /** @param array<string,mixed> $cursorDefaults */
     public function __construct(
         private readonly bool $enabled = false,
         private readonly int $maxResultWindow = 10000,
         private readonly ?bool $trackTotalHits = null,
+        private readonly array $cursorDefaults = [],
     ) {
     }
 
@@ -40,7 +43,7 @@ final class ElasticsearchPaginator extends AbstractPaginator
             throw new InvalidOptionsException('Expected an ElasticsearchSearch.');
         }
         $extended = $pagination instanceof ExtendedPaginationInterface;
-        [$window, $track] = $this->settings($options['elasticsearch'] ?? [], $extended);
+        [$window, $track, $backward, $tieBreaker, $managed, $keepAlive] = $this->settings($options['elasticsearch'] ?? [], $extended);
         $params = $target->params;
         $body = $params['body'] ?? [];
         if (!\is_array($body)) {
@@ -58,54 +61,109 @@ final class ElasticsearchPaginator extends AbstractPaginator
         }
         $body['size'] = $cursor ? $limit + 1 : $limit;
         $body['track_total_hits'] = $track;
+        $reverse = false;
+        $position = null;
+        $arity = 0;
+        $pit = null;
         if ($cursor) {
-            if (!\is_array($body['sort'] ?? null) || [] === $body['sort'] || !\array_is_list($body['sort']) || isset($params['sort'])) {
+            $sort = $body['sort'] ?? [];
+            if (!\is_array($sort) || !\array_is_list($sort) || isset($params['sort']) || ([] === $sort && null === $tieBreaker && !$managed && !isset($body['pit']))) {
                 throw new InvalidOptionsException('Cursor searches require an ordered body.sort with a stable tie-breaker.');
             }
-            $arity = \count($body['sort']);
-            if (isset($body['pit']) && !\array_any($body['sort'], static fn (mixed $sort): bool => '_shard_doc' === $sort || (\is_array($sort) && isset($sort['_shard_doc'])))) {
-                ++$arity;
+            if ($managed) {
+                $pit = $target->pointInTime;
+                if (null === $pit || isset($body['pit'])) {
+                    throw new InvalidOptionsException('Managed PIT requires a PointInTime session and no manual body.pit.');
+                }
             }
             $position = $pagination->getPosition();
+            $reverse = \is_string($position) && \str_starts_with($position, 'before:');
+            if ($reverse && !$backward) {
+                throw new InvalidOptionsException('Reverse Elasticsearch cursors are disabled.');
+            }
+            $body['sort'] = CursorSort::prepare($sort, $tieBreaker, null !== $pit || isset($body['pit']), $reverse);
+            $arity = \count($body['sort']);
             if (null !== $position) {
-                $body['search_after'] = self::decodeCursor($position, $arity);
+                $body['search_after'] = self::decodeCursor($reverse ? \substr($position, 7) : $position, $arity);
+            }
+            if (null !== $pit) {
+                $body['pit'] = ['id' => $pit->acquire($params, $keepAlive, null !== $position), 'keep_alive' => $keepAlive];
+                unset($params['index'], $params['routing'], $params['preference'], $params['ignore_unavailable'], $params['allow_no_indices'], $params['expand_wildcards']);
             }
         } else {
             $body['from'] = $offset;
         }
         $params['body'] = $body;
-        $page = ($target->search)($params);
-        self::validatePage($page, $body['size']);
-        $hits = $page['hits']['hits'];
-        $next = null;
-        if ($cursor && \count($hits) > $limit) {
-            $tuple = $hits[$limit - 1]['sort'] ?? null;
-            if (!self::isTuple($tuple) || \count($tuple) !== $arity) {
-                throw new \UnexpectedValueException('Missing Elasticsearch sort tuple.');
+        try {
+            $page = ($target->search)($params);
+            if (null !== $pit && isset($page['pit_id'])) {
+                $pit->renew($page['pit_id']);
             }
-            $next = \json_encode($tuple, \JSON_THROW_ON_ERROR | \JSON_PRESERVE_ZERO_FRACTION);
-            if (\strlen($next) > self::MAX_CURSOR_BYTES) {
-                throw new \UnexpectedValueException('Elasticsearch sort tuple is too large.');
+            self::validatePage($page, $body['size']);
+            $hits = $page['hits']['hits'];
+            $next = $previous = null;
+            if ($cursor && [] !== $hits) {
+                $more = \count($hits) > $limit;
+                if ($more) {
+                    $extra = \array_pop($hits);
+                    if (isset($extra['sort']) && $extra['sort'] === ($hits[$limit - 1]['sort'] ?? null)) {
+                        throw new \UnexpectedValueException('Ambiguous search boundary. Configure a unique tie_breaker or a PIT.');
+                    }
+                }
+                if ($reverse) {
+                    $hits = \array_reverse($hits);
+                }
+                if ($more || $reverse) {
+                    $page['hits']['hits'] = $hits;
+                }
+                if ($reverse || $more) {
+                    $next = self::encodeCursor($hits[\count($hits) - 1]['sort'] ?? null, $arity);
+                }
+                if ($backward && ($reverse ? $more : null !== $position)) {
+                    $previous = 'before:'.self::encodeCursor($hits[0]['sort'] ?? null, $arity);
+                }
             }
-            \array_pop($hits);
-            $page['hits']['hits'] = $hits;
+            if ($extended) {
+                $total = $page['hits']['total'] ?? null;
+                if (\is_array($total)) {
+                    $total = 'eq' === ($total['relation'] ?? null) ? ($total['value'] ?? null) : null;
+                }
+                if (!\is_int($total) || $total < 0) {
+                    throw new \UnexpectedValueException('Extended pagination requires an exact Elasticsearch total.');
+                }
+                $pagination->setElementsCount($total);
+            }
+            if ($cursor) {
+                $pagination->setNextCursor($next);
+                $pagination->setPreviousCursor($previous);
+            }
+            $result = new ElasticsearchResult($page);
+        } catch (\Throwable $failure) {
+            try {
+                $pit?->close();
+            } catch (\Throwable) {
+                // Preserve the original search error. The PIT also has a finite TTL.
+            }
+            throw $failure;
         }
-        if ($extended) {
-            $total = $page['hits']['total'] ?? null;
-            if (\is_array($total)) {
-                $total = 'eq' === ($total['relation'] ?? null) ? ($total['value'] ?? null) : null;
-            }
-            if (!\is_int($total) || $total < 0) {
-                throw new \UnexpectedValueException('Extended pagination requires an exact Elasticsearch total.');
-            }
-            $pagination->setElementsCount($total);
-        }
-        if ($cursor) {
-            $pagination->setNextCursor($next);
-            $pagination->setPreviousCursor(null);
+        if (null === $next && null === $previous) {
+            $pit?->close();
         }
 
-        return new ElasticsearchResult($page);
+        return $result;
+    }
+
+    private static function encodeCursor(mixed $tuple, int $arity): string
+    {
+        if (!self::isTuple($tuple) || \count($tuple) !== $arity) {
+            throw new \UnexpectedValueException('Missing Elasticsearch sort tuple.');
+        }
+        $value = \json_encode($tuple, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        if (\strlen($value) > self::MAX_CURSOR_BYTES) {
+            throw new \UnexpectedValueException('Elasticsearch sort tuple is too large.');
+        }
+
+        return $value;
     }
 
     /**
@@ -130,16 +188,17 @@ final class ElasticsearchPaginator extends AbstractPaginator
         }
     }
 
-    /** @return array{positive-int,bool} */
+    /** @return array{positive-int,bool,bool,?string,bool,string} */
     private function settings(mixed $options, bool $extended): array
     {
         if (\is_bool($options)) {
             $options = ['enabled' => $options];
         }
-        if (!\is_array($options) || \array_diff_key($options, ['enabled' => true, 'max_result_window' => true, 'track_total_hits' => true])) {
+        $defaults = ['enabled' => $this->enabled, 'max_result_window' => $this->maxResultWindow, 'track_total_hits' => $this->trackTotalHits, 'backward' => false, 'tie_breaker' => null, 'pit' => false, 'pit_keep_alive' => '1m'];
+        if (!\is_array($options) || \array_diff_key($options, $defaults)) {
             throw new InvalidOptionsException('Invalid Elasticsearch options.');
         }
-        $options += ['enabled' => $this->enabled, 'max_result_window' => $this->maxResultWindow, 'track_total_hits' => $this->trackTotalHits];
+        $options += $this->cursorDefaults + $defaults;
         if (true !== $options['enabled']) {
             throw new InvalidOptionsException('Elasticsearch pagination is disabled.');
         }
@@ -149,7 +208,15 @@ final class ElasticsearchPaginator extends AbstractPaginator
             throw new InvalidOptionsException('Expected a positive result window and exact tracking for extended pagination.');
         }
 
-        return [$window, $track];
+        $tie = $options['tie_breaker'];
+        $keep = $options['pit_keep_alive'];
+        if (!\is_bool($options['backward']) || !\is_bool($options['pit'])
+            || (null !== $tie && (!\is_string($tie) || '' === \trim($tie) || \str_starts_with($tie, '_')))
+            || !\is_string($keep) || !\preg_match('/^[1-9][0-9]*(?:ms|s|m|h|d)$/D', $keep)) {
+            throw new InvalidOptionsException('Invalid Elasticsearch cursor settings.');
+        }
+
+        return [$window, $track, $options['backward'], $tie, $options['pit'], $keep];
     }
 
     /** @return non-empty-list<scalar|null> */

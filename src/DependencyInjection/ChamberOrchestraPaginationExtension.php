@@ -12,7 +12,9 @@ declare(strict_types=1);
 namespace ChamberOrchestra\PaginationBundle\DependencyInjection;
 
 use ChamberOrchestra\PaginationBundle\CountCache;
+use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\CursorFieldPaging;
 use ChamberOrchestra\PaginationBundle\Pagination\Type\PaginationTypeInterface;
+use ChamberOrchestra\PaginationBundle\Paginator\CursorQueryPaginator;
 use ChamberOrchestra\PaginationBundle\Paginator\ElasticsearchPaginator;
 use Symfony\Component\Config\FileLocator;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -29,9 +31,17 @@ final class ChamberOrchestraPaginationExtension extends Extension
 
         $config = $this->processConfiguration(new Configuration(), $configs);
         $cache = $config['count_cache'];
+        $sql = $config['sql_cursor'];
         $search = $config['elasticsearch'];
-        if (!\is_array($cache) || !\is_array($search)) {
+        if (!\is_array($sql) || !\is_array($cache) || !\is_array($search)) {
             throw new \LogicException('Invalid pagination configuration.');
+        }
+        if ($container->hasDefinition(CursorQueryPaginator::class)) {
+            $container->getDefinition(CursorQueryPaginator::class)
+                ->setArgument('$composite', $sql['composite'])
+                ->setArgument('$distinctJoins', $sql['distinct_joins']);
+            $container->getDefinition(CursorFieldPaging::class)
+                ->setArgument('$composite', $sql['composite']);
         }
         $container->getDefinition(CountCache::class)
             ->setArgument('$pool', new Reference('cache.app'))
@@ -40,7 +50,8 @@ final class ChamberOrchestraPaginationExtension extends Extension
         $container->getDefinition(ElasticsearchPaginator::class)
             ->setArgument('$enabled', $search['enabled'])
             ->setArgument('$maxResultWindow', $search['max_result_window'])
-            ->setArgument('$trackTotalHits', $search['track_total_hits']);
+            ->setArgument('$trackTotalHits', $search['track_total_hits'])
+            ->setArgument('$cursorDefaults', \array_intersect_key($search, \array_flip(['backward', 'tie_breaker', 'pit', 'pit_keep_alive'])));
 
         $container
             ->registerForAutoconfiguration(PaginationTypeInterface::class)

@@ -11,11 +11,15 @@ declare(strict_types=1);
 
 namespace ChamberOrchestra\PaginationBundle\Paginator;
 
+use ChamberOrchestra\PaginationBundle\CountCache;
+use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\CompositeOrder;
 use ChamberOrchestra\PaginationBundle\Exception\InvalidArgumentException;
 use ChamberOrchestra\PaginationBundle\Pagination\CursorPaginationInterface;
+use ChamberOrchestra\PaginationBundle\Pagination\ExtendedPaginationInterface;
 use ChamberOrchestra\PaginationBundle\Pagination\PaginationInterface;
 use Doctrine\DBAL\Types\Type;
 use Doctrine\ORM\QueryBuilder;
+use Doctrine\ORM\Tools\Pagination\Paginator;
 
 class CursorQueryPaginator extends AbstractPaginator
 {
@@ -25,6 +29,13 @@ class CursorQueryPaginator extends AbstractPaginator
      */
     public const BEFORE = 'before:';
 
+    public function __construct(
+        private readonly bool $composite = false,
+        private readonly bool $distinctJoins = true,
+        private readonly ?CountCache $countCache = null,
+    ) {
+    }
+
     public function supports(mixed $target, ?PaginationInterface $pagination = null): bool
     {
         return $target instanceof QueryBuilder && $pagination instanceof CursorPaginationInterface;
@@ -32,7 +43,19 @@ class CursorQueryPaginator extends AbstractPaginator
 
     public function count(mixed $target, array $options = []): int
     {
-        throw new \BadMethodCallException('Cursor pagination does not support counting.');
+        if (!$target instanceof QueryBuilder) {
+            throw new InvalidArgumentException('Expected a Doctrine QueryBuilder.');
+        }
+        $calculate = static function () use ($target): int {
+            $base = clone $target;
+            $base->setFirstResult(null)->setMaxResults(null);
+
+            return \count(new Paginator($base, true));
+        };
+
+        return null !== $this->countCache && isset($options['count_cache'])
+            ? $this->countCache->resolve($options['count_cache'], $calculate, self::class)
+            : $calculate();
     }
 
     /**
@@ -46,18 +69,14 @@ class CursorQueryPaginator extends AbstractPaginator
             throw new InvalidArgumentException('CursorQueryPaginator requires a QueryBuilder target and CursorPaginationInterface pagination.');
         }
 
-        if (!isset($options['cursor_field'])) {
-            throw new InvalidArgumentException('The "cursor_field" option is required for cursor pagination.');
+        $settings = $options['sql_cursor'] ?? [];
+        if (!\is_array($settings) || \array_diff_key($settings, ['composite' => true, 'distinct_joins' => true])) {
+            throw new InvalidArgumentException('Invalid SQL cursor options.');
         }
-
-        if (!isset($options['cursor_getter']) || !$options['cursor_getter'] instanceof \Closure) {
-            throw new InvalidArgumentException('The "cursor_getter" option must be a Closure for cursor pagination.');
+        $settings += ['composite' => $this->composite, 'distinct_joins' => $this->distinctJoins];
+        if (!\is_bool($settings['composite']) || !\is_bool($settings['distinct_joins'])) {
+            throw new InvalidArgumentException('Expected boolean SQL cursor options.');
         }
-
-        /** @var string $cursorField */
-        $cursorField = $options['cursor_field'];
-        /** @var \Closure(object): mixed $cursorGetter */
-        $cursorGetter = $options['cursor_getter'];
         $limit = $pagination->getLimit();
         $rawPosition = $pagination->getPosition();
         $cursor = \is_string($rawPosition) ? $rawPosition : null;
@@ -67,12 +86,37 @@ class CursorQueryPaginator extends AbstractPaginator
         }
 
         // clone: never accumulate cursor predicates/parameters or keep a stale offset on the caller's builder
+        $base = $target;
         $target = clone $target;
         $target->setFirstResult(null);
-        $this->applyCursor($target, $cursorField, $cursor, $limit, $backward);
+        $target->setMaxResults(null);
+        $joined = $settings['distinct_joins'] && [] !== $target->getDQLPart('join');
+        if ($settings['composite'] && \count($parts = CompositeOrder::parts($target)) > 1) {
+            $cursorGetter = CompositeOrder::apply($target, $parts, $cursor, $backward, function (string $field) use ($target): void {
+                $this->assertUnique($target, $field);
+            });
+        } else {
+            if (!isset($options['cursor_field'])) {
+                throw new InvalidArgumentException('The "cursor_field" option is required for cursor pagination.');
+            }
 
+            if (!isset($options['cursor_getter']) || !$options['cursor_getter'] instanceof \Closure) {
+                throw new InvalidArgumentException('The "cursor_getter" option must be a Closure for cursor pagination.');
+            }
+
+            /** @var string $cursorField */
+            $cursorField = $options['cursor_field'];
+            /** @var \Closure(object): mixed $cursorGetter */
+            $cursorGetter = $options['cursor_getter'];
+            $this->applyCursor($target, $cursorField, $cursor, $backward);
+        }
+        if ($pagination instanceof ExtendedPaginationInterface) {
+            $pagination->setElementsCount($this->count($base, $options));
+        }
+        $target->setMaxResults(\min($limit, \PHP_INT_MAX - 1) + 1);
+        // Doctrine first selects distinct root IDs, then loads all joined rows for these IDs.
         /** @var array<array-key, object> $results */
-        $results = $target->getQuery()->getResult();
+        $results = $joined ? \iterator_to_array((new Paginator($target, true))->getIterator(), false) : $target->getQuery()->getResult();
         $hasMore = \count($results) > $limit;
 
         if ($hasMore) {
@@ -96,14 +140,21 @@ class CursorQueryPaginator extends AbstractPaginator
             // stale/deleted cursor or past the last row: keep a way back to where the cursor points
             $pagination->setPreviousCursor($backward ? null : self::BEFORE.$cursor);
             $pagination->setNextCursor($backward ? $cursor : null);
+        } else {
+            if (null !== $pagination->getPreviousCursor()) {
+                $pagination->setPreviousCursor(null);
+            }
+            if (null !== $pagination->getNextCursor()) {
+                $pagination->setNextCursor(null);
+            }
         }
 
         return $results;
     }
 
-    private function applyCursor(QueryBuilder $qb, string $field, ?string $cursor, int $limit, bool $backward): void
+    private function applyCursor(QueryBuilder $qb, string $field, ?string $cursor, bool $backward): void
     {
-        $parts = $this->orderParts($qb);
+        $parts = CompositeOrder::parts($qb);
         // single-value cursor: the ONLY sort must be the cursor field, otherwise rows are skipped/repeated
         if (1 !== \count($parts) || !\preg_match('/^'.\preg_quote($field, '/').' (ASC|DESC)$/iD', $parts[0], $m)) {
             throw new InvalidArgumentException(\sprintf('Cursor pagination requires the query to be ordered by exactly one expression, the unique "cursor_field" "%s" (e.g. ->orderBy("%1$s", "ASC")).', $field));
@@ -135,9 +186,6 @@ class CursorQueryPaginator extends AbstractPaginator
                 ->andWhere($expr)
                 ->setParameter($parameter, ...$this->bindable($qb, $field, $cursor));
         }
-
-        // min(): limit + 1 must stay an int for PHP_INT_MAX
-        $qb->setMaxResults(\min($limit, \PHP_INT_MAX - 1) + 1);
     }
 
     /**
@@ -211,22 +259,5 @@ class CursorQueryPaginator extends AbstractPaginator
         }
 
         return false;
-    }
-
-    /**
-     * @return list<string> "expr DIR" parts of the ORDER BY clause
-     */
-    private function orderParts(QueryBuilder $qb): array
-    {
-        $parts = [];
-        /** @var \Doctrine\ORM\Query\Expr\OrderBy[] $orderByParts */
-        $orderByParts = $qb->getDQLPart('orderBy');
-        foreach ($orderByParts as $orderBy) {
-            foreach ($orderBy->getParts() as $part) {
-                $parts[] = (string) $part;
-            }
-        }
-
-        return $parts;
     }
 }

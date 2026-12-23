@@ -46,4 +46,21 @@ final class ChamberOrchestraPaginationExtensionTest extends TestCase
         $this->expectException(\Symfony\Component\Config\Definition\Exception\InvalidConfigurationException::class);
         (new ChamberOrchestraPaginationExtension())->load([['count_cache' => ['ttl' => 0]]], new ContainerBuilder());
     }
+
+    public function testCursorDefaultsReachBothDoctrineServicesAndSearch(): void
+    {
+        $container = new ContainerBuilder();
+        $defaults = ['backward' => true, 'tie_breaker' => 'uid', 'pit' => true, 'pit_keep_alive' => '3m'];
+        (new ChamberOrchestraPaginationExtension())->load([[
+            'sql_cursor' => ['composite' => true, 'distinct_joins' => false],
+            'elasticsearch' => $defaults + ['enabled' => true],
+        ]], $container);
+        $sql = $container->getDefinition(\ChamberOrchestra\PaginationBundle\Paginator\CursorQueryPaginator::class);
+        $decorator = $container->getDefinition(\ChamberOrchestra\PaginationBundle\Doctrine\Cursor\CursorFieldPaging::class);
+        $search = $container->getDefinition(\ChamberOrchestra\PaginationBundle\Paginator\ElasticsearchPaginator::class);
+        self::assertTrue($sql->getArgument('$composite'));
+        self::assertFalse($sql->getArgument('$distinctJoins'));
+        self::assertTrue($decorator->getArgument('$composite'));
+        self::assertSame($defaults, $search->getArgument('$cursorDefaults'));
+    }
 }
