@@ -160,3 +160,7 @@ When writing tests, follow existing patterns: unit tests under `tests/Unit/` mir
 - Requires PHP 8.5, Symfony 8.2 components (`dependency-injection`, `config`, `framework-bundle`, `runtime`, `options-resolver`)
 - Optional: `doctrine/orm` 3.6+ and `doctrine/doctrine-bundle` for Doctrine paginators, `twig/twig` 3.29+ or 4.x for Twig rendering, `chamber-orchestra/view-bundle` 8.0 for `PaginatedView`, `symfony/uid` for ULID cursor support
 - Main branch is `main`
+
+## Regression checks for 8.2.5
+
+Run the cursor suite with SQLite and a dedicated PostgreSQL database using `PAGINATION_TEST_DB_URL` and the `pdo-pgsql://` scheme. The fixture recreates its schema. Check indexed results, backwards traversal, binary UID ordering and the partial unique index on active rows.

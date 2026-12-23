@@ -10,6 +10,12 @@
 
 Symfony bundle for paginating arrays, Doctrine ORM repositories, and Doctrine ORM queries. Ships with a type-based pagination factory, built-in paginators, and Twig rendering helpers.
 
+## 8.2.5 — Cursor pages
+
+Forward and backward cursor pages return items in display order even when Doctrine indexes the result. Pagination retains filters and query hints. Empty results omit navigation links and page totals use integer arithmetic.
+
+[Changes since v8.2.4](https://github.com/chamber-orchestra/pagination-bundle/compare/v8.2.4...v8.2.5)
+
 ## Features
 
 - **Type-based pagination** — `PaginationType` (basic next/prev), `RangeType` (numbered page links with surrounding range), and `ExtendedPaginationType` (next/prev with total counts)
