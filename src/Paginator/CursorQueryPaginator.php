@@ -13,9 +13,11 @@ namespace ChamberOrchestra\PaginationBundle\Paginator;
 
 use ChamberOrchestra\PaginationBundle\CountCache;
 use ChamberOrchestra\PaginationBundle\Cursor\CursorToken;
+use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\CollectionPage;
 use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\CompositeOrder;
 use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\CursorTimestamp;
 use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\JoinStrategy;
+use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\SqlOptions;
 use ChamberOrchestra\PaginationBundle\Exception\InvalidArgumentException;
 use ChamberOrchestra\PaginationBundle\Pagination\CursorPaginationInterface;
 use ChamberOrchestra\PaginationBundle\Pagination\ExtendedPaginationInterface;
@@ -39,6 +41,8 @@ class CursorQueryPaginator extends AbstractPaginator
         private readonly ?CountCache $countCache = null,
         private readonly bool $bound = true,
         private readonly array $signing = [],
+        private readonly string $collectionStrategy = 'auto',
+        private readonly bool $inferTotal = true,
     ) {
     }
 
@@ -52,7 +56,12 @@ class CursorQueryPaginator extends AbstractPaginator
         if (!$target instanceof QueryBuilder) {
             throw new InvalidArgumentException('Expected a Doctrine QueryBuilder.');
         }
-        $calculate = static function () use ($target): int {
+        $calculate = function () use ($target, $options): int {
+            $settings = SqlOptions::resolve($options['sql_cursor'] ?? [], $this->distinctJoins, $this->collectionStrategy);
+            if (false !== $settings['distinct_joins'] && 'doctrine' !== $settings['collection_strategy'] && $target->getDQLPart('join')
+                && null !== ($identifier = CollectionPage::identifier($target))) {
+                return CollectionPage::count($target, $identifier);
+            }
             $base = clone $target;
             $base->setFirstResult(null)->setMaxResults(null);
 
@@ -75,14 +84,7 @@ class CursorQueryPaginator extends AbstractPaginator
             throw new InvalidArgumentException('CursorQueryPaginator requires a QueryBuilder target and CursorPaginationInterface pagination.');
         }
 
-        $settings = $options['sql_cursor'] ?? [];
-        if (!\is_array($settings) || \array_diff_key($settings, ['composite' => true, 'distinct_joins' => true, 'bound' => true])) {
-            throw new InvalidArgumentException('Invalid SQL cursor options.');
-        }
-        $settings += ['composite' => $this->composite, 'distinct_joins' => $this->distinctJoins, 'bound' => $this->bound];
-        if (!\is_bool($settings['composite']) || !\is_bool($settings['bound']) || !\in_array($settings['distinct_joins'], [true, false, 'auto'], true)) {
-            throw new InvalidArgumentException('Invalid SQL cursor settings.');
-        }
+        $settings = SqlOptions::resolve($options['sql_cursor'] ?? [], $this->distinctJoins, $this->collectionStrategy, $this->inferTotal, $this->composite, $this->bound);
         $limit = $pagination->getLimit();
         $codec = CursorToken::forCall($this->signing, $options['cursor_signing'] ?? [], static fn (): string => self::queryContext($target));
         $rawPosition = $pagination->getPosition();
@@ -101,8 +103,10 @@ class CursorQueryPaginator extends AbstractPaginator
         $target->setFirstResult(null);
         $target->setMaxResults(null);
         $joined = JoinStrategy::requiresDistinct($target, $settings['distinct_joins']);
+        $identifier = $joined && 'doctrine' !== $settings['collection_strategy'] ? CollectionPage::identifier($target) : null;
+        $composite = null;
         if ($settings['composite'] && \count($parts = CompositeOrder::parts($target)) > 1) {
-            $cursorGetter = CompositeOrder::apply($target, $parts, $cursor, $backward, function (string $field) use ($target): void {
+            $composite = CompositeOrder::apply($target, $parts, $cursor, $backward, function (string $field) use ($target): void {
                 $this->assertUnique($target, $field);
             }, $settings['bound']);
         } else {
@@ -120,29 +124,45 @@ class CursorQueryPaginator extends AbstractPaginator
             $cursorGetter = $options['cursor_getter'];
             $this->applyCursor($target, $cursorField, $cursor, $backward);
         }
-        if ($pagination instanceof ExtendedPaginationInterface) {
+        $infer = $pagination instanceof ExtendedPaginationInterface && null === $cursor && $settings['infer_total']
+            && false === ($options['count_cache'] ?? false) && (null !== $identifier || SqlOptions::canInfer($base));
+        if ($pagination instanceof ExtendedPaginationInterface && !$infer) {
             $pagination->setElementsCount($this->count($base, $options));
         }
         $target->setMaxResults(\min($limit, \PHP_INT_MAX - 1) + 1);
-        // Doctrine first selects distinct root IDs, then loads all joined rows for these IDs.
-        /** @var array<array-key, object> $results */
-        $results = $joined ? \iterator_to_array((new Paginator($target, true))->getIterator(), false) : $target->getQuery()->getResult();
-        $hasMore = \count($results) > $limit;
-
-        if ($hasMore) {
-            \array_pop($results);
+        if (null !== $identifier) {
+            [$results, $hasMore] = CollectionPage::fetch($target, $identifier, $limit);
+        } else {
+            /** @var array<array-key, mixed> $results */
+            $results = $joined ? \iterator_to_array((new Paginator($target, true))->getIterator(), false) : $target->getQuery()->getResult();
+            $hasMore = \count($results) > $limit;
+            if ($hasMore) {
+                \array_pop($results);
+            }
+        }
+        if ($infer && $pagination instanceof ExtendedPaginationInterface) {
+            $pagination->setElementsCount($hasMore ? $this->count($base, $options) : \count($results));
         }
 
         // INDEX BY may hydrate an associative array. Expose a list in display order.
-        $results = \array_values($backward ? \array_reverse($results) : $results);
+        $rows = \array_values($backward ? \array_reverse($results) : $results);
+        $mixed = null !== $composite && \is_array($rows[0] ?? null);
+        $results = $mixed ? \array_column($rows, 0) : $rows;
+        if (\count($results) !== \count($rows)) {
+            throw new InvalidArgumentException('Cursor pagination requires hydrated root entities.');
+        }
+        self::requireEntities($results);
         if ([] !== $results) {
+            $keyAt = null !== $composite
+                ? static fn (int $i): string => $composite($results[$i], \is_array($rows[$i]) ? $rows[$i] : [])
+                : static fn (int $i): mixed => $cursorGetter($results[$i]);
             $hasPrevious = $backward ? $hasMore : null !== $cursor;
             $hasNext = $backward || $hasMore;
             /** @var \Stringable|string|int|null $firstId */
-            $firstId = $hasPrevious ? $cursorGetter($results[0]) : null;
+            $firstId = $hasPrevious ? $keyAt(0) : null;
             /** @var \Stringable|string|int|null $lastId */
             $lastId = $hasNext
-                ? ($hasPrevious && 1 === \count($results) ? $firstId : $cursorGetter($results[\count($results) - 1]))
+                ? ($hasPrevious && 1 === \count($results) ? $firstId : $keyAt(\count($results) - 1))
                 : null;
             $previous = $hasPrevious ? self::BEFORE.$firstId : null;
             $next = $hasNext ? (string) $lastId : null;
@@ -164,6 +184,20 @@ class CursorQueryPaginator extends AbstractPaginator
         $pagination->setNextCursor(null !== $next && null !== $codec ? $codec->encode($next) : $next);
 
         return $results;
+    }
+
+    /**
+     * @param list<mixed> $rows
+     *
+     * @phpstan-assert list<object> $rows
+     */
+    private static function requireEntities(array $rows): void
+    {
+        foreach ($rows as $row) {
+            if (!\is_object($row)) {
+                throw new InvalidArgumentException('Cursor pagination requires hydrated root entities.');
+            }
+        }
     }
 
     private static function queryContext(QueryBuilder $qb): string

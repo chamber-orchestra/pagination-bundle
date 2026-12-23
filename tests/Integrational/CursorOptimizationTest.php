@@ -114,7 +114,7 @@ final class CursorOptimizationTest extends KernelTestCase
         }
     }
 
-    public function testCachedTotalAcrossRenewalAndChangedQuery(): void
+    public function testCachedTotalAcrossRenewalAndSessionRestore(): void
     {
         $pit = new PointInTime(static fn () => 'pit1', static fn () => null);
         $calls = [];
@@ -127,18 +127,18 @@ final class CursorOptimizationTest extends KernelTestCase
 
             return ['hits' => $hits, 'pit_id' => 'p'.\count($calls)];
         };
-        $options = ['elasticsearch' => ['enabled' => true, 'pit' => true, 'pit_cache_total' => true]];
+        $options = ['elasticsearch' => ['enabled' => true, 'pit' => true, 'pit_scope' => 'test/user', 'pit_cache_total' => true]];
         $position = null;
-        foreach (['a', 'a', 'b'] as $term) {
+        foreach (['a', 'a'] as $term) {
             $target = new ElasticsearchSearch(['index' => 'books', 'body' => ['query' => ['term' => ['name' => $term]]]], $fn, $pit);
             $page = $this->page($position, true);
             $result = $this->paging->paginate($target, $page, $options);
             self::assertSame(9, $page->getElementsCount());
             self::assertSame(9, $result->page['hits']['total']['value']);
             $position = $page->getNextCursor();
-            $pit = new PointInTime(static fn () => self::fail(), static fn () => null, $pit->id(), $pit->cachedTotal());
+            $pit = PointInTime::restore(static fn () => self::fail(), static fn () => null, $pit->state());
         }
-        self::assertSame([true, false, true], $calls);
+        self::assertSame([true, false], $calls);
         $pit->close();
         self::assertNull($pit->cachedTotal());
     }
@@ -154,7 +154,7 @@ final class CursorOptimizationTest extends KernelTestCase
             return '{"hits":{"hits":[{"_id":"1","sort":[11]},{"_id":"2","sort":[12]},{"_id":"3","sort":[13]}]},"aggregations":{"n":5}}';
         }, $pit);
         $page = $this->page();
-        $result = $this->paging->paginate($search, $page, ['elasticsearch' => ['enabled' => true, 'scan' => true, 'raw_json' => true, 'source_fields' => ['title']]]);
+        $result = $this->paging->paginate($search, $page, ['elasticsearch' => ['enabled' => true, 'pit_scope' => 'test/user', 'scan' => true, 'raw_json' => true, 'source_fields' => ['title']]]);
         $source = $result->viewSource();
         if (\extension_loaded('chamger_orchestra_view')) {
             self::assertIsString($source);
@@ -218,7 +218,7 @@ final class CursorOptimizationTest extends KernelTestCase
         $pit = new PointInTime(static fn () => 'old', static function ($id) use (&$closed) { $closed = $id; });
         $search = new ElasticsearchSearch(['index' => 'items'], static fn () => '{"pit_id":"new","terminated_early":true,"hits":{"hits":[]}}', $pit);
         try {
-            $this->paging->paginate($search, $this->page(), ['elasticsearch' => ['enabled' => true, 'raw_json' => true, 'scan' => true]]);
+            $this->paging->paginate($search, $this->page(), ['elasticsearch' => ['enabled' => true, 'raw_json' => true, 'pit_scope' => 'test/user', 'scan' => true]]);
             self::fail('Partial page accepted');
         } catch (\UnexpectedValueException) {
             self::assertSame('new', $closed);

@@ -149,7 +149,7 @@ final class CursorFeaturesTest extends KernelTestCase
 
             return ['pit_id' => $first ? 'second' : 'third', 'hits' => ['hits' => $hits]];
         }, $pit);
-        $opts = ['elasticsearch' => ['enabled' => true, 'pit' => true, 'pit_keep_alive' => '2m']];
+        $opts = ['elasticsearch' => ['enabled' => true, 'pit_scope' => 'test/user', 'pit' => true, 'pit_keep_alive' => '2m']];
         $page = $this->page();
         $this->paging->paginate($target, $page, $opts);
         self::assertSame('second', $pit->id());
@@ -246,18 +246,18 @@ final class CursorFeaturesTest extends KernelTestCase
         $pit = new PointInTime(static fn () => self::fail('Unexpected open'), static fn () => self::fail('Unexpected close'));
         $target = new ElasticsearchSearch(['index' => 'books'], static fn () => self::fail('Unexpected search'), $pit);
         $this->expectException(InvalidOptionsException::class);
-        $this->paging->paginate($target, $this->page('[42]'), ['elasticsearch' => ['enabled' => true, 'pit' => true]]);
+        $this->paging->paginate($target, $this->page('[42]'), ['elasticsearch' => ['enabled' => true, 'pit_scope' => 'test/user', 'pit' => true]]);
     }
 
     public function testFailedSearchClosesLatestSnapshot(): void
     {
         $closed = [];
-        $pit = new PointInTime(static fn () => self::fail('Unexpected open'), static function (string $id) use (&$closed) {
+        $pit = new PointInTime(static fn () => 'current', static function (string $id) use (&$closed) {
             $closed[] = $id;
-        }, 'current');
+        });
         $target = new ElasticsearchSearch(['index' => 'books'], static fn () => ['pit_id' => 'new', 'timed_out' => true, 'hits' => ['hits' => []]], $pit);
         try {
-            $this->paging->paginate($target, $this->page('[42]'), ['elasticsearch' => ['enabled' => true, 'pit' => true]]);
+            $this->paging->paginate($target, $this->page(), ['elasticsearch' => ['enabled' => true, 'pit_scope' => 'test/user', 'pit' => true]]);
             self::fail('Partial response accepted');
         } catch (\UnexpectedValueException) {
             self::assertSame(['new'], $closed);

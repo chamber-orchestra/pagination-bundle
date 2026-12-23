@@ -15,7 +15,7 @@ final class ElasticsearchResult implements \IteratorAggregate
         get {
             if (null !== $this->json) {
                 /** @var array{hits:array{hits:list<array<mixed>>}} $decoded */
-                $decoded = \json_decode($this->json, true, 512, JSON_THROW_ON_ERROR);
+                $decoded = \json_decode($this->json, true, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
                 $this->data['hits']['hits'] = $decoded['hits']['hits'];
                 $this->json = null;
             }
@@ -25,7 +25,7 @@ final class ElasticsearchResult implements \IteratorAggregate
     }
 
     /** @param array{hits:array{hits:list<array<mixed>>, ...}, ...} $page */
-    public function __construct(array $page, private ?string $json = null)
+    public function __construct(array $page, private ?string $json = null, public readonly ?string $projectedJson = null)
     {
         $this->data = $page;
     }

@@ -61,7 +61,7 @@ final class ChamberOrchestraPaginationExtensionTest extends TestCase
         self::assertTrue($sql->getArgument('$composite'));
         self::assertFalse($sql->getArgument('$distinctJoins'));
         self::assertTrue($decorator->getArgument('$composite'));
-        self::assertSame($defaults + ['pit_cache_total' => false, 'scan' => false, 'raw_json' => false, 'source_fields' => []], $search->getArgument('$cursorDefaults'));
+        self::assertSame($defaults + ['pit_cache_total' => false, 'scan' => false, 'raw_json' => false, 'source_fields' => [], 'single_pass' => true, 'timeout_ms' => 0, 'max_concurrent_shard_requests' => 0], $search->getArgument('$cursorDefaults'));
     }
 
     public function testOptimizationConfiguration(): void
@@ -70,13 +70,18 @@ final class ChamberOrchestraPaginationExtensionTest extends TestCase
         $sign = ['enabled' => true, 'secret' => \str_repeat('x', 32), 'ttl' => 100, 'max_bytes' => 256];
         (new ChamberOrchestraPaginationExtension())->load([[
             'cursor_signing' => $sign,
-            'sql_cursor' => ['distinct_joins' => 'auto', 'bound' => false],
+            'sql_cursor' => ['distinct_joins' => 'auto', 'bound' => false, 'collection_strategy' => 'parents_first', 'timeout_ms' => 100, 'infer_total' => false],
+            'dbal' => ['enabled' => true, 'count_mode' => 'window'],
             'elasticsearch' => ['scan' => true, 'source_fields' => ['uid'], 'raw_json' => true, 'pit_cache_total' => true],
         ]], $container);
         $sql = $container->getDefinition(\ChamberOrchestra\PaginationBundle\Paginator\CursorQueryPaginator::class);
         $es = $container->getDefinition(\ChamberOrchestra\PaginationBundle\Paginator\ElasticsearchPaginator::class);
         self::assertSame('auto', $sql->getArgument('$distinctJoins'));
         self::assertFalse($sql->getArgument('$bound'));
+        self::assertSame('parents_first', $sql->getArgument('$collectionStrategy'));
+        self::assertFalse($sql->getArgument('$inferTotal'));
+        self::assertSame(100, $container->getDefinition(Paging::class)->getArgument('$timeoutMs'));
+        self::assertSame('window', $container->getDefinition(\ChamberOrchestra\PaginationBundle\Paginator\DbalPaginator::class)->getArgument('$countMode'));
         self::assertSame($sign, $sql->getArgument('$signing'));
         self::assertSame($sign, $es->getArgument('$signing'));
         $defaults = $es->getArgument('$cursorDefaults');

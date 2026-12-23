@@ -11,6 +11,9 @@ declare(strict_types=1);
 
 namespace ChamberOrchestra\PaginationBundle\Paginator;
 
+use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\CollectionPage;
+use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\JoinStrategy;
+use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\SqlOptions;
 use ChamberOrchestra\PaginationBundle\Pagination\PaginationInterface;
 use ChamberOrchestra\PaginationBundle\Pagination\PaginationUtil;
 use Doctrine\ORM\Query;
@@ -20,6 +23,12 @@ use Doctrine\ORM\Tools\Pagination\Paginator;
 class QueryPaginator extends AbstractPaginator
 {
     public const string HINT_FETCH_JOIN_COLLECTION = 'pagination.fetch_join_collection';
+
+    public function __construct(
+        private readonly bool|string $distinctJoins = 'auto',
+        private readonly string $collectionStrategy = 'auto',
+    ) {
+    }
 
     /**
      * @param array<string, mixed> $options
@@ -46,9 +55,13 @@ class QueryPaginator extends AbstractPaginator
             ->setFirstResult(PaginationUtil::getOffset($pagination))
             ->setMaxResults($pagination->getLimit());
 
-        $fetchJoinCollection = false;
-        if ($query->hasHint(self::HINT_FETCH_JOIN_COLLECTION)) {
-            $fetchJoinCollection = (bool) $query->getHint(self::HINT_FETCH_JOIN_COLLECTION);
+        $settings = SqlOptions::resolve($options['sql_cursor'] ?? [], $this->distinctJoins, $this->collectionStrategy);
+        $fetchJoinCollection = $this->requiresDistinct($target, $query, $settings['distinct_joins']);
+        if ($fetchJoinCollection && $target instanceof QueryBuilder && 'doctrine' !== $settings['collection_strategy']
+            && !$query->hasHint(self::HINT_FETCH_JOIN_COLLECTION) && null !== ($identifier = CollectionPage::identifier($target))) {
+            $window = (clone $target)->setFirstResult($query->getFirstResult())->setMaxResults($query->getMaxResults());
+
+            return new \ArrayIterator(CollectionPage::fetch($window, $identifier)[0]);
         }
 
         return $this->createPaginator($query, $fetchJoinCollection)->getIterator();
@@ -62,12 +75,40 @@ class QueryPaginator extends AbstractPaginator
         $query = $target instanceof QueryBuilder ? $target->getQuery() : $target;
         \assert($query instanceof Query);
 
-        $fetchJoinCollection = false;
-        if ($query->hasHint(self::HINT_FETCH_JOIN_COLLECTION)) {
-            $fetchJoinCollection = (bool) $query->getHint(self::HINT_FETCH_JOIN_COLLECTION);
+        $settings = SqlOptions::resolve($options['sql_cursor'] ?? [], $this->distinctJoins, $this->collectionStrategy);
+        $fetchJoinCollection = $this->requiresDistinct($target, $query, $settings['distinct_joins']);
+
+        if ($fetchJoinCollection && $target instanceof QueryBuilder && 'doctrine' !== $settings['collection_strategy']
+            && !$query->hasHint(self::HINT_FETCH_JOIN_COLLECTION) && null !== ($identifier = CollectionPage::identifier($target))) {
+            return CollectionPage::count($target, $identifier);
         }
 
         return \count($this->createPaginator($query, $fetchJoinCollection));
+    }
+
+    /** @param array<string,mixed> $options */
+    public function canInferFirstPageTotal(QueryBuilder|Query $target, array $options): bool
+    {
+        if (SqlOptions::canInfer($target)) {
+            return true;
+        }
+        if (!$target instanceof QueryBuilder || !$target->getDQLPart('join')) {
+            return false;
+        }
+        $settings = SqlOptions::resolve($options['sql_cursor'] ?? [], $this->distinctJoins, $this->collectionStrategy);
+
+        return false !== $settings['distinct_joins'] && 'doctrine' !== $settings['collection_strategy']
+            && !$target->getQuery()->hasHint(self::HINT_FETCH_JOIN_COLLECTION)
+            && null !== CollectionPage::identifier($target);
+    }
+
+    private function requiresDistinct(mixed $target, Query $query, bool|string $mode): bool
+    {
+        if ($query->hasHint(self::HINT_FETCH_JOIN_COLLECTION)) {
+            return (bool) $query->getHint(self::HINT_FETCH_JOIN_COLLECTION);
+        }
+
+        return $target instanceof QueryBuilder ? JoinStrategy::requiresDistinct($target, $mode) : JoinStrategy::queryRequiresDistinct($query, $mode);
     }
 
     /**

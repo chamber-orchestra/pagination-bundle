@@ -20,7 +20,7 @@ final class CompositeOrder
      * @param list<string>          $parts
      * @param \Closure(string):void $assertUnique
      *
-     * @return \Closure(object):string
+     * @return \Closure(object,array<mixed>=):string
      */
     public static function apply(QueryBuilder $qb, array $parts, ?string $cursor, bool $backward, \Closure $assertUnique, bool $bound = true): \Closure
     {
@@ -59,6 +59,20 @@ final class CompositeOrder
             }
         }
         $dql = $qb->getDQL();
+        // Object hydration reuses already managed entities, whose in-memory field values
+        // may differ from stored values (for example, a timestamp rounded during flush).
+        // Read the ordering values from this same SELECT without refreshing user objects.
+        $scalars = [];
+        if (!empty($em->getUnitOfWork()->getIdentityMap()[$metadata->rootEntityName])) {
+            foreach (\array_keys($columns) as $field) {
+                $alias = 'coCursorKey'.\count($scalars);
+                while (false !== \stripos($dql, $alias)) {
+                    $alias .= '_';
+                }
+                $scalars[$field] = $alias;
+                $qb->addSelect($root.'.'.$field.' AS '.$alias);
+            }
+        }
         $qb->resetDQLPart('orderBy');
         $prefix = [];
         $branches = [];
@@ -92,10 +106,10 @@ final class CompositeOrder
             $qb->andWhere('('.\implode(' OR ', $branches).')');
         }
 
-        return static function (object $entity) use ($columns, $metadata, $platform): string {
+        return static function (object $entity, array $row = []) use ($columns, $metadata, $platform, $scalars): string {
             $tuple = [];
             foreach ($columns as $field => [$type]) {
-                $value = $metadata->getFieldValue($entity, $field);
+                $value = isset($scalars[$field]) ? $row[$scalars[$field]] : $metadata->getFieldValue($entity, $field);
                 if ($value instanceof \DateTimeInterface) {
                     $value = CursorTimestamp::encode($value, $type, $platform);
                 } elseif ($value instanceof \Stringable) {

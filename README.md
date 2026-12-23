@@ -76,6 +76,14 @@ chamber_orchestra_pagination:
         composite: true
         distinct_joins: auto
         bound: true
+        collection_strategy: auto
+        infer_total: true
+        timeout_ms: 0
+    dbal:
+        enabled: false
+        count_mode: separate
+        infer_total: true
+        timeout_ms: 0
     cursor_signing:
         enabled: false
         # secret: '%env(PAGINATION_CURSOR_SECRET)%'
@@ -90,10 +98,55 @@ chamber_orchestra_pagination:
         pit_cache_total: false
         source_fields: []
         raw_json: false
+        single_pass: true
+        timeout_ms: 0
+        max_concurrent_shard_requests: 0
         scan: false
         max_result_window: 10000
         # Omit track_total_hits for automatic selection.
 ~~~
+
+### ORM joins and DBAL projections
+
+The `sql_cursor` settings also apply to numbered ORM pages. Both Query and
+QueryBuilder detect joins. An explicit Doctrine paginator hint takes precedence.
+For eligible LEFT collection fetch joins, `collection_strategy: auto` pages
+parent IDs first and fetches the complete collections for those IDs. Use root
+fields for filtering and order by root fields ending in the single identifier.
+`parents_first` retains the same safety checks. Unsupported queries fall back
+to Doctrine. Set `doctrine` to disable this optimization. Composite cursors
+read the database sort values even if a managed object retains extra precision
+after a flush.
+
+For read-only endpoints, pass a trusted DBAL SELECT to get associative rows
+without ORM hydration. Apply tenant, soft-delete and authorization filters in
+the SELECT itself. ORM filters do not apply here.
+
+~~~php
+use ChamberOrchestra\PaginationBundle\Doctrine\DbalSelect;
+
+$query = $connection->createQueryBuilder()
+    ->select('id', 'title')->from('book')
+    ->where('tenant_id = :tenant')->setParameter('tenant', $tenantId);
+$rows = $paging->paginate(
+    new DbalSelect($connection, $query, ['title' => 'ASC', 'id' => 'ASC']),
+    $page,
+    ['dbal' => ['enabled' => true, 'count_mode' => 'separate']],
+);
+~~~
+
+Use named parameters and projected, non-null sort columns ending in a unique
+key for cursors. Leave ordering and limits to the paginator. Reserve the alias
+`__co_page_count`. For extended numbered pages without count caching,
+`count_mode: window` adds `COUNT(*) OVER()`. An empty later page falls back
+to a separate count. Benchmark both modes on your indexes. The default separate
+count can be faster because the page query can stop early.
+
+Both `sql_cursor` and `dbal` accept `infer_total` and `timeout_ms` per call.
+When safe, a short first page yields its own total. Explicit count caching
+keeps the cache path. Positive timeouts require PostgreSQL and apply per
+statement inside a transaction. A stricter existing timeout is preserved.
+Zero leaves database settings alone.
 
 ### Signed links for Doctrine and Elasticsearch
 
@@ -189,7 +242,7 @@ return $projection->elasticsearchResponse($result->viewSource(), $paths);
 
 For a changing index, enable a [point in time](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results).
 Pass a dedicated `PointInTime` to `ElasticsearchSearch`. The following example uses
-application callbacks to open and close the snapshot. `$savedId` is null on
+application callbacks to open and close the snapshot. `$savedState` is null on
 the first page. On continuation, restore it from trusted server-side storage
 scoped to this user, query, authorization context and navigation session.
 
@@ -197,14 +250,13 @@ scoped to this user, query, authorization context and navigation session.
 use ChamberOrchestra\PaginationBundle\Elasticsearch\ElasticsearchSearch;
 use ChamberOrchestra\PaginationBundle\Elasticsearch\PointInTime;
 
-$pit = new PointInTime(
-    static fn (array $request): string => $client->openPointInTime($request)->asArray()['id'],
-    static function (string $id) use ($client): void {
-        $client->closePointInTime(['body' => ['id' => $id]]);
-    },
-    $savedId,
-    $savedTotal ?? null,
-);
+$open = static fn (array $request): string => $client->openPointInTime($request)->asArray()['id'];
+$close = static function (string $id) use ($client): void {
+    $client->closePointInTime(['body' => ['id' => $id]]);
+};
+$pit = null === $savedState
+    ? new PointInTime($open, $close)
+    : PointInTime::restore($open, $close, $savedState);
 $search = new ElasticsearchSearch(
     ['index' => 'products', 'body' => ['query' => $authorizedQuery, 'sort' => [['rank' => 'desc']]]],
     static fn (array $request): array => $client->search($request)->asArray(),
@@ -213,13 +265,18 @@ $search = new ElasticsearchSearch(
 $result = $paging->paginate($search, $page, [
     'elasticsearch' => [
         'enabled' => true, 'backward' => true, 'tie_breaker' => null,
-        'pit' => true, 'pit_keep_alive' => '2m', 'pit_cache_total' => true,
+        'pit' => true, 'pit_scope' => $navigationScope, 'pit_keep_alive' => '2m', 'pit_cache_total' => true,
     ],
 ]);
-// Save both together in trusted server-side storage, or clear it when the ID is null.
-$latestId = $pit->id();
-$latestTotal = $pit->cachedTotal();
+// Store atomically in the same trusted scope. Delete the entry on null.
+$savedState = $pit->state();
 ~~~
+
+Supply a stable trusted `$navigationScope` per tenant, principal, permissions
+and navigation session. A per-call `cursor_signing.scope` can also supply it.
+This is required for managed PIT, including scans. Migrate by restarting
+old sessions saved with only an ID. Never accept state or scope from the URL.
+A change of query, routing, index or scope requires a new session.
 
 The adapter opens the PIT on the first cursor page, uses the latest returned
 `pit_id` and includes `_shard_doc` for deterministic ordering. A continuation
@@ -234,17 +291,23 @@ renewal and cleanup. Numbered pages never open a managed PIT.
 For `ExtendedCursorType`, `pit_cache_total: true` requests an exact count on the
 first page. With automatic `track_total_hits` the same query and snapshot then
 reuse it in both directions. The bundle sets `track_total_hits: false` internally
-and restores the exact count on `$page` and `$result->page`. A changed query
-triggers a fresh count. An unrelated snapshot cannot restore the saved count.
+and restores the exact count on `$page` and `$result->page`. An unrelated snapshot cannot restore the saved count.
 Use a fixed timestamp instead of relative date math such as `now`. For a live
 recount use `pit_cache_total: false` or explicitly set `track_total_hits: true`.
 
 ### Raw Elasticsearch pages and ViewBundle
 
+Use `asString()` for exact large integer sort values. If decoding in the
+callback, use `JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING`. A rounded float
+from the client cannot be repaired. Positive `elasticsearch.timeout_ms` and
+`max_concurrent_shard_requests` set the search timeout and per-node shard
+concurrency respectively. Zero leaves the client request unchanged.
+
 ~~~php
 $search = new ElasticsearchSearch(
     ['index' => 'products', 'body' => ['query' => $authorizedQuery, 'sort' => ['product_id']]],
     static fn (array $request): string => $client->search($request)->asString(),
+    projection: $projection->elasticsearchPlan($paths),
 );
 $result = $paging->paginate($search, $page, [
     'elasticsearch' => [
@@ -252,8 +315,15 @@ $result = $paging->paginate($search, $page, [
         'pit' => false, 'tie_breaker' => null,
     ],
 ]);
-return $projection->elasticsearchResponse($result->viewSource(), $paths);
+return null !== $result->projectedJson
+    ? \Symfony\Component\HttpFoundation\JsonResponse::fromJsonString($result->projectedJson)
+    : $projection->elasticsearchResponse($result->viewSource(), $paths);
 ~~~
+
+This example uses the new ViewBundle `elasticsearchPlan()` API and the
+optional `chamger_orchestra_view` 0.6.0dev extension. With `single_pass: true`
+the native adapter reads cursor boundaries and produces allowlisted JSON in
+one pass. For older ViewBundle versions omit the `projection` argument.
 
 Use [ViewBundle 8.2.4+](https://github.com/chamber-orchestra/view-bundle/blob/v8.2.4/README.md#elasticsearch-search-pages)
 and optional `chamger_orchestra_view` 0.5.0+ for native indexing. The adapter
@@ -283,7 +353,7 @@ try {
     do {
         $page = $factory->create(CursorType::class, ['limit' => 100, 'cursor' => $cursor]);
         $result = $paging->paginate($search, $page, [
-            'elasticsearch' => ['enabled' => true, 'scan' => true, 'track_total_hits' => false],
+            'elasticsearch' => ['enabled' => true, 'scan' => true, 'pit_scope' => $navigationScope, 'track_total_hits' => false],
         ]);
         foreach ($result as $hit) {
             $writeRow($hit);

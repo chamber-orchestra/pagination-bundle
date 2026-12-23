@@ -20,6 +20,14 @@ final class Configuration implements ConfigurationInterface
         $sql->booleanNode('composite')->defaultFalse();
         $sql->enumNode('distinct_joins')->values([true, false, 'auto'])->defaultValue('auto');
         $sql->booleanNode('bound')->defaultTrue();
+        $sql->enumNode('collection_strategy')->values(['auto', 'parents_first', 'doctrine'])->defaultValue('auto');
+        $sql->booleanNode('infer_total')->defaultTrue();
+        $sql->integerNode('timeout_ms')->min(0)->max(2147483647)->defaultValue(0);
+        $dbal = $children->arrayNode('dbal')->addDefaultsIfNotSet()->children();
+        $dbal->booleanNode('enabled')->defaultFalse();
+        $dbal->enumNode('count_mode')->values(['separate', 'window'])->defaultValue('separate');
+        $dbal->booleanNode('infer_total')->defaultTrue();
+        $dbal->integerNode('timeout_ms')->min(0)->max(2147483647)->defaultValue(0);
         $signing = $children->arrayNode('cursor_signing')->addDefaultsIfNotSet()->children();
         $signing->booleanNode('enabled')->defaultFalse();
         $signing->scalarNode('secret')->defaultNull();
@@ -39,6 +47,10 @@ final class Configuration implements ConfigurationInterface
         $search->booleanNode('scan')->defaultFalse();
         $search->booleanNode('raw_json')->defaultFalse();
         $search->arrayNode('source_fields')->scalarPrototype()->end()->defaultValue([]);
+
+        $search->booleanNode('single_pass')->defaultTrue();
+        $search->integerNode('timeout_ms')->min(0)->max(2147483647)->defaultValue(0);
+        $search->integerNode('max_concurrent_shard_requests')->min(0)->max(2147483647)->defaultValue(0);
 
         return $tree;
     }

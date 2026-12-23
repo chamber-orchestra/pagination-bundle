@@ -9,6 +9,9 @@ use ChamberOrchestra\PaginationBundle\Exception\InvalidOptionsException;
 /** One search session. Persist the latest ID in the application's trusted scope. */
 final class PointInTime
 {
+    private ?string $binding = null;
+    private string $session;
+
     /**
      * @param \Closure(array<string,mixed>):string             $open
      * @param \Closure(string):void                            $release
@@ -20,6 +23,7 @@ final class PointInTime
         private ?string $id = null,
         private ?array $total = null,
     ) {
+        $this->session = \bin2hex(\random_bytes(16));
         if (null !== $total && (null === $id || ($total['snapshot'] ?? null) !== \hash('sha256', $id) || !\is_string($total['key'] ?? null) || !\is_int($total['value'] ?? null) || $total['value'] < 0)) {
             throw new InvalidOptionsException('Invalid PIT count state.');
         }
@@ -28,14 +32,49 @@ final class PointInTime
         }
     }
 
+    /** @return array{id:string,binding:string,session:string,total:?array{key:string,value:int,snapshot:string}}|null */
+    public function state(): ?array
+    {
+        if (null === $this->binding || null === $this->id) {
+            return null;
+        }
+
+        return ['id' => $this->id, 'binding' => $this->binding, 'session' => $this->session, 'total' => $this->total];
+    }
+
+    /**
+     * @param \Closure(array<string,mixed>):string                                                              $open
+     * @param \Closure(string):void                                                                             $release
+     * @param array{id:string,binding:string,session:string,total:?array{key:string,value:int,snapshot:string}} $state   trusted server-side state only
+     */
+    public static function restore(\Closure $open, \Closure $release, array $state): self
+    {
+        if (!isset($state['id'],$state['session'],$state['binding']) || !\is_string($state['id']) || !\is_string($state['binding']) || !\is_string($state['session']) || '' === $state['session']) {
+            throw new InvalidOptionsException('Invalid stored PIT session.');
+        }
+        $pit = new self($open, $release, $state['id'], $state['total'] ?? null);
+        $pit->session = $state['session'];
+        $pit->binding = $state['binding'];
+
+        return $pit;
+    }
+
+    public function session(): string
+    {
+        return $this->session;
+    }
+
     public function id(): ?string
     {
         return $this->id;
     }
 
     /** @param array<string,mixed> $params */
-    public function acquire(array $params, string $keepAlive, bool $continuation): string
+    public function acquire(array $params, string $keepAlive, bool $continuation, string $binding): string
     {
+        if (null !== $this->id && $this->binding !== $binding) {
+            throw new InvalidOptionsException('PIT context changed. Restore the matching session or start a new search.');
+        }
         if (null === $this->id) {
             if ($continuation || !isset($params['index'])) {
                 throw new InvalidOptionsException('A new PIT requires an index. Continuing a cursor requires its existing PIT.');
@@ -47,6 +86,7 @@ final class PointInTime
                 }
             }
             $this->renew(($this->open)($request));
+            $this->binding = $binding;
         }
 
         return $this->id ?? throw new \UnexpectedValueException('Missing PIT identifier.');
@@ -83,6 +123,8 @@ final class PointInTime
             ($this->release)($this->id);
             $this->id = null;
             $this->total = null;
+            $this->binding = null;
+            $this->session = \bin2hex(\random_bytes(16));
         }
     }
 }
