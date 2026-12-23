@@ -9,7 +9,7 @@ use Doctrine\ORM\Mapping as ORM;
 #[ORM\Entity]
 #[ORM\UniqueConstraint(name: 'ranked_slug', columns: ['slug'])]
 #[ORM\UniqueConstraint(name: 'ranked_nick', columns: ['nick'])]
-#[ORM\UniqueConstraint(name: 'ranked_label', columns: ['label'], options: ['where' => '(active = 1)'])]
+#[ORM\UniqueConstraint(name: 'ranked_label', columns: ['label'], options: ['where' => '(active = TRUE)'])]
 class Ranked
 {
     #[ORM\Id]
