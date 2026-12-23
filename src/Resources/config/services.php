@@ -23,7 +23,7 @@ return static function (ContainerConfigurator $container): void {
         ->tag('pagination.type');
 
     $services->load('ChamberOrchestra\\PaginationBundle\\', __DIR__.'/../../')
-        ->exclude(__DIR__.'/../../{DependencyInjection,Resources,ExceptionInterface,Events,Doctrine,Paginator/CursorQueryPaginator.php}');
+        ->exclude(__DIR__.'/../../{DependencyInjection,Resources,Elasticsearch,ExceptionInterface,Events,Doctrine,Paginator/CursorQueryPaginator.php}');
 
     $services->set(ChamberOrchestra\PaginationBundle\Paging::class)
         ->lazy();

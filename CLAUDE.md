@@ -86,7 +86,15 @@ vendor/bin/php-cs-fixer fix
 
 **PagingInterface** (`src/PagingInterface.php`): Contract with `paginate($target, PaginationInterface, $options): iterable`.
 
-**Paging** (`src/Paging.php`): Readonly class. Main orchestrator. Validates limit is set, asks `PaginatorRegistry` for a supporting paginator (throws `RuntimeException` if none found), calls `count()` + `setElementsCount()` for `ExtendedPaginationInterface`, then delegates to `paginator->paginate()`.
+### Configurable count caching and Elasticsearch
+
+See [usage examples](README.md#optional-count-cache-and-elasticsearch). Both features are disabled by default in `chamber_orchestra_pagination`. Set global defaults via `count_cache.enabled`, `count_cache.ttl`, `elasticsearch.enabled`, `elasticsearch.max_result_window` and `elasticsearch.track_total_hits`. Pass nested options to the third argument of `PagingInterface::paginate()` for a single call. Never persist overrides on a shared service or merge in raw HTTP input.
+
+- Cache only extended, numbered Doctrine counts in `cache.app`. Set `['count_cache' => ['enabled' => true, 'key' => $scope, 'ttl' => 30]]`. The trusted key must cover dataset, tenant, access rights, all filters and revision. Omit page and limit. A missing key or `count_cache => false` bypasses caching. Fetch rows on every request.
+- Wrap a trusted client callback in `Elasticsearch\ElasticsearchSearch`. Return a decoded search array. The single search supplies the hits and any exact total. Select `CursorType` for forward `search_after` or `RangeType` for numbered pages. Keep the unique tie-breaker and any implicit PIT sort value. Preserve metadata when trimming the extra hit. Pass `$result->page` to `JsonRowProjection::elasticsearchResponse()` on ViewBundle 8.2.4+ with a reviewed field list.
+- Run `vendor/bin/phpunit --filter 'OptionalPaginationTest|ChamberOrchestraPaginationExtensionTest'` and the complete suite. Check tenant separation, TTL, zero results, one-call overrides, bounds, partial results, PIT and exact totals. Profile count caching with `benchmark/CountCacheProfile.php`.
+
+**Paging** (`src/Paging.php`): Readonly class. Main orchestrator. Validates limit is set, asks `PaginatorRegistry` for a supporting paginator (throws `RuntimeException` if none found), resolves totals for extended numbered pages except Elasticsearch, then delegates to `paginator->paginate()`.
 
 ### Paginators
 

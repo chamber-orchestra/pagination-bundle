@@ -41,6 +41,7 @@ final class TestKernel extends Kernel
             'serializer' => ['enabled' => true],
         ]);
         $container->extension('chamber_orchestra_pagination', []);
+        $container->services()->alias('test.paging', \ChamberOrchestra\PaginationBundle\Paging::class)->public();
         $container->extension('chamber_orchestra_view', []);
         //        $container->extension('doctrine', [
         //            'orm' => [

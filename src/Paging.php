@@ -16,12 +16,16 @@ use ChamberOrchestra\PaginationBundle\Exception\RuntimeException;
 use ChamberOrchestra\PaginationBundle\Pagination\CursorPaginationInterface;
 use ChamberOrchestra\PaginationBundle\Pagination\ExtendedPaginationInterface;
 use ChamberOrchestra\PaginationBundle\Pagination\PaginationInterface;
+use ChamberOrchestra\PaginationBundle\Paginator\ElasticsearchPaginator;
+use ChamberOrchestra\PaginationBundle\Paginator\EntityRepositoryPaginator;
 use ChamberOrchestra\PaginationBundle\Paginator\PaginatorRegistry;
+use ChamberOrchestra\PaginationBundle\Paginator\QueryPaginator;
 
 readonly class Paging implements PagingInterface
 {
     public function __construct(
         private PaginatorRegistry $registry,
+        private ?CountCache $countCache = null,
     ) {
     }
 
@@ -41,8 +45,13 @@ readonly class Paging implements PagingInterface
             throw new RuntimeException(\sprintf('No supported paginator for target "%s".', \get_debug_type($target)));
         }
 
-        if ($pagination instanceof ExtendedPaginationInterface && !$pagination instanceof CursorPaginationInterface) {
-            $pagination->setElementsCount($paginator->count($target, $options));
+        if ($pagination instanceof ExtendedPaginationInterface && !$pagination instanceof CursorPaginationInterface && !$paginator instanceof ElasticsearchPaginator) {
+            if (isset($options['count_cache']) && null !== $this->countCache && ($paginator instanceof QueryPaginator || $paginator instanceof EntityRepositoryPaginator)) {
+                $total = $this->countCache->resolve($options['count_cache'], static fn (): int => $paginator->count($target, $options), $paginator::class);
+            } else {
+                $total = $paginator->count($target, $options);
+            }
+            $pagination->setElementsCount($total);
         }
 
         return $paginator->paginate($target, $pagination, $options);

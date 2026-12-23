@@ -51,6 +51,85 @@ return [
 | `twig/twig` | Optional for pagination rendering. Development uses Twig 4 (beta) and CI also covers stable Twig 3.29+. |
 | `symfony/yaml` | Required: the translations of the bundle are YAML |
 
+## Optional count cache and Elasticsearch
+
+Available on this development branch. Both features default to disabled.
+Set application defaults in Symfony. Pass overrides in the third argument
+of `PagingInterface::paginate()`. Each override applies only to that call.
+Keep these settings in server code. Never forward request parameters as the options array.
+
+~~~yaml
+# config/packages/chamber_orchestra_pagination.yaml
+chamber_orchestra_pagination:
+    count_cache:
+        enabled: true
+        ttl: 60
+    elasticsearch:
+        enabled: true
+        max_result_window: 10000
+        # Omit track_total_hits for automatic selection.
+~~~
+
+### Cache only the Doctrine count
+
+Use a numbered extended type such as `RangeType` with a Doctrine repository,
+query or query builder. The Symfony `cache.app` pool stores the integer total.
+A cache hit still runs the page query. Without a key each call gets a live count.
+
+~~~php
+use ChamberOrchestra\PaginationBundle\Pagination\Type\RangeType;
+
+$page = $factory->create(RangeType::class, ['page' => 2, 'limit' => 50]);
+// $qb already contains the tenant, authorization and application filters.
+$key = json_encode([
+    'products.visible.v1', $tenantId, $accessScope, $filterValues, $dataRevision,
+], JSON_THROW_ON_ERROR);
+
+$items = $paging->paginate($qb, $page, [
+    'count_cache' => ['enabled' => true, 'key' => $key, 'ttl' => 30],
+]);
+$total = $page->getElementsCount();
+~~~
+
+- Use a distinct key for each connection, dataset, tenant, effective access scope and normalized set of filters. Include the user ID for user-specific results. Exclude page number and limit. The bundle cannot infer authorization or implicit database filters. Omit the key whenever isolation is uncertain.
+- The TTL is in seconds and must be positive. Cached totals can lag behind inserts, deletes and permission changes. Change the revision in the key after relevant writes or use `['count_cache' => false]` for a fresh count. Bypassing the cache leaves existing entries intact.
+- With caching enabled globally, `['count_cache' => ['key' => $key]]` inherits the configured TTL. The standard Doctrine cursor and array paths never use this cache.
+- Run `php -d opcache.enable_cli=1 -d opcache.jit=off benchmark/CountCacheProfile.php` with development dependencies installed. This compares 31 timed page loads for each mode with SQLite in memory, 50,000 rows, an unindexed filter and a warm Symfony ArrayAdapter. Measure again with your database, indexes and cache backend.
+
+### Elasticsearch in one search
+
+The application supplies a search callback returning an associative array.
+The bundle does not install a client or issue a separate count request.
+The result is iterable and its `page` property retains search metadata, including
+aggregations. Directly serializing that whole page could expose private fields.
+
+~~~php
+use ChamberOrchestra\PaginationBundle\Elasticsearch\ElasticsearchSearch;
+use ChamberOrchestra\PaginationBundle\Pagination\Type\CursorType;
+
+// $params contains an authorized query. Include a unique final sort field.
+$params['body']['sort'] = [['created_at' => 'desc'], ['product_id' => 'asc']];
+$search = new ElasticsearchSearch(
+    $params,
+    static fn (array $request): array => $client->search($request)->asArray(),
+);
+$page = $factory->create(CursorType::class, ['limit' => 50, 'max_limit' => 100]);
+$result = $paging->paginate($search, $page, [
+    'elasticsearch' => ['enabled' => true, 'track_total_hits' => false],
+]);
+$next = $page->getNextCursor();
+$facets = $result->page['aggregations'] ?? [];
+
+// Optional ViewBundle 8.2.4+ projection of the visible hits.
+return $projection->elasticsearchResponse($result->page, $paths);
+~~~
+
+- Set `['elasticsearch' => false]` to reject search on this call. Pass `true` to enable search with the remaining defaults. Individual settings can override the application configuration, including `max_result_window`. The default window is 10,000. Match the index setting. Requests beyond it fail before the callback.
+- Numbered pages use `from` and `size`. Forward cursors request one extra hit, remove it from the result, and use the last visible hit's complete `sort` tuple as `search_after`. The next cursor is JSON. URL-encode it as a query parameter. Use non-sensitive sort values and validate the caller's permissions on every page. The cursor conveys no authorization. Backward navigation is unavailable.
+- Preserve query and sort order across calls. For a stable snapshot, manage a point in time (PIT) in the application, propagate the latest `pit_id` and close the PIT when finished. See [Elasticsearch pagination](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results).
+- Automatic tracking requests exact totals for `RangeType`, `ExtendedPaginationType` and `ExtendedCursorType`. Basic and cursor pages default to `track_total_hits: false`. Use `true` for an exact total or override with `null` to restore automatic selection. Disabling tracking for an extended page raises an exception. Timeouts, failed shards, malformed hits, early termination and lower bounds for exact totals are rejected.
+- The adapter uses decoded pages. For raw JSON projection without pagination processing, pass the client's `asString()` response to [ViewBundle](https://github.com/chamber-orchestra/view-bundle/blob/v8.2.4/README.md#elasticsearch-search-pages).
+
 ## Usage
 
 A Doctrine `Query` keeps its bound parameters and hints during pagination. The page window applies

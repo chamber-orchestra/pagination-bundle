@@ -26,4 +26,24 @@ final class ChamberOrchestraPaginationExtensionTest extends TestCase
         $this->assertTrue($container->hasDefinition(PaginatorRegistry::class));
         $this->assertTrue($container->hasDefinition(PaginationRegistry::class));
     }
+
+    public function testFeatureConfigurationMergesWithoutEnablingOtherFeatures(): void
+    {
+        $extension = new ChamberOrchestraPaginationExtension();
+        $container = new ContainerBuilder();
+        $extension->load([['count_cache' => ['ttl' => 45]], ['count_cache' => ['enabled' => true], 'elasticsearch' => ['max_result_window' => 200, 'track_total_hits' => false]]], $container);
+        $cache = $container->getDefinition(\ChamberOrchestra\PaginationBundle\CountCache::class);
+        $elastic = $container->getDefinition(\ChamberOrchestra\PaginationBundle\Paginator\ElasticsearchPaginator::class);
+        self::assertTrue($cache->getArgument('$enabled'));
+        self::assertSame(45, $cache->getArgument('$ttl'));
+        self::assertFalse($elastic->getArgument('$enabled'));
+        self::assertSame(200, $elastic->getArgument('$maxResultWindow'));
+        self::assertFalse($elastic->getArgument('$trackTotalHits'));
+    }
+
+    public function testInvalidGlobalTtlIsRejected(): void
+    {
+        $this->expectException(\Symfony\Component\Config\Definition\Exception\InvalidConfigurationException::class);
+        (new ChamberOrchestraPaginationExtension())->load([['count_cache' => ['ttl' => 0]]], new ContainerBuilder());
+    }
 }
