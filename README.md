@@ -17,11 +17,13 @@ root pagination over joins and cached totals for extended cursors. The optional
 Elasticsearch adapter supports [bidirectional search](#elasticsearch-in-one-search)
 and [point-in-time snapshots](#elasticsearch-snapshots-across-http-requests).
 
-## 8.2.5 — Cursor pages
+## 8.2.6 — Doctrine, DBAL and Elasticsearch pagination
 
-Forward and backward cursor pages return items in display order even when Doctrine indexes the result. Pagination retains filters and query hints. Empty results omit navigation links and page totals use integer arithmetic.
+Use composite Doctrine cursors, parent-first collection pages, optional count caching and read-only DBAL projections. PostgreSQL statement timeouts and window counts are opt-in.
 
-[Changes since v8.2.4](https://github.com/chamber-orchestra/pagination-bundle/compare/v8.2.4...v8.2.5)
+Elasticsearch supports signed bidirectional cursors, managed point-in-time sessions, exact totals, scans and raw JSON. Pass a trusted `pit_scope` or signing scope and persist the complete `PointInTime::state()` in server-side storage. Use ViewBundle 8.2.5 with optional extension 0.6.0 for single-pass projection. Review per-call options and authorization filters before enabling adapters.
+
+[Changes since v8.2.5](https://github.com/chamber-orchestra/pagination-bundle/compare/v8.2.5...v8.2.6)
 
 ## Features
 
@@ -320,8 +322,8 @@ return null !== $result->projectedJson
     : $projection->elasticsearchResponse($result->viewSource(), $paths);
 ~~~
 
-This example uses the new ViewBundle `elasticsearchPlan()` API and the
-optional `chamger_orchestra_view` 0.6.0dev extension. With `single_pass: true`
+This example uses the ViewBundle 8.2.5 `elasticsearchPlan()` API and the
+optional `chamger_orchestra_view` 0.6.0 extension. With `single_pass: true`
 the native adapter reads cursor boundaries and produces allowlisted JSON in
 one pass. For older ViewBundle versions omit the `projection` argument.
 
