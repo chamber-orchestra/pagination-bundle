@@ -39,7 +39,9 @@ final class ChamberOrchestraPaginationExtension extends Extension
         if ($container->hasDefinition(CursorQueryPaginator::class)) {
             $container->getDefinition(CursorQueryPaginator::class)
                 ->setArgument('$composite', $sql['composite'])
-                ->setArgument('$distinctJoins', $sql['distinct_joins']);
+                ->setArgument('$distinctJoins', $sql['distinct_joins'])
+                ->setArgument('$bound', $sql['bound'])
+                ->setArgument('$signing', $config['cursor_signing']);
             $container->getDefinition(CursorFieldPaging::class)
                 ->setArgument('$composite', $sql['composite']);
         }
@@ -51,7 +53,8 @@ final class ChamberOrchestraPaginationExtension extends Extension
             ->setArgument('$enabled', $search['enabled'])
             ->setArgument('$maxResultWindow', $search['max_result_window'])
             ->setArgument('$trackTotalHits', $search['track_total_hits'])
-            ->setArgument('$cursorDefaults', \array_intersect_key($search, \array_flip(['backward', 'tie_breaker', 'pit', 'pit_keep_alive'])));
+            ->setArgument('$signing', $config['cursor_signing'])
+            ->setArgument('$cursorDefaults', \array_intersect_key($search, \array_flip(['backward', 'tie_breaker', 'pit', 'pit_keep_alive', 'pit_cache_total', 'scan', 'raw_json', 'source_fields'])));
 
         $container
             ->registerForAutoconfiguration(PaginationTypeInterface::class)

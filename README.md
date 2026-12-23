@@ -61,8 +61,7 @@ return [
 ## Optional count cache and Elasticsearch
 
 Count caching, composite SQL cursors, Elasticsearch, reverse search and managed
-snapshots are opt-in. Distinct root pagination for joined queries defaults to
-enabled. The following example enables caching, composite ordering and search.
+snapshots are opt-in. SQL cursors automatically detect to-one joins by default. The following example enables caching, composite ordering and search.
 Set application defaults in Symfony. Pass overrides in the third argument
 of `PagingInterface::paginate()`. Each override applies only to that call.
 Keep these settings in server code. Never forward request parameters as the options array.
@@ -75,16 +74,52 @@ chamber_orchestra_pagination:
         ttl: 60
     sql_cursor:
         composite: true
-        distinct_joins: true
+        distinct_joins: auto
+        bound: true
+    cursor_signing:
+        enabled: false
+        # secret: '%env(PAGINATION_CURSOR_SECRET)%'
+        ttl: 900
+        max_bytes: 16384
     elasticsearch:
         enabled: true
         backward: true
         tie_breaker: null     # Set per index unless all indices share a unique field.
         pit: false
         pit_keep_alive: 1m
+        pit_cache_total: false
+        source_fields: []
+        raw_json: false
+        scan: false
         max_result_window: 10000
         # Omit track_total_hits for automatic selection.
 ~~~
+
+### Signed links for Doctrine and Elasticsearch
+
+By default cursor links keep their original format. To require URL-safe HMAC-SHA256
+tokens, set `cursor_signing.enabled` to true and configure a dedicated random
+secret of at least 32 bytes using the environment variable above. Pass a trusted
+`scope` on each cursor call. Never read the signing options from the client.
+
+~~~php
+$scope = hash('sha256', json_encode([
+    'products', $tenantId, $userId, $accessRevision, $normalizedFilters, $navigationId,
+], JSON_THROW_ON_ERROR));
+$rows = $paging->paginate($target, $page, [
+    'cursor_signing' => ['scope' => $scope, 'ttl' => 600],
+]);
+~~~
+
+Use a stable navigation ID throughout a snapshot, including when the PIT ID
+rotates. The bundle also binds the signature to the SQL query, ordering and
+bound values or the Elasticsearch search parameters. Supply scalar entity IDs
+in signed DQL queries. Include implicit Doctrine filters and access rules in
+the scope. Reauthorize every request. Signing protects integrity only. Sort
+values remain readable. A bad signature, wrong scope, oversized token or expired
+link raises `InvalidOptionsException`. Restart from page one after expiry.
+With signing enabled, unsigned bookmarks are rejected. Use a trusted per-call
+`'cursor_signing' => false` override only on endpoints that allow unsigned links.
 
 ### Cache only the Doctrine count
 
@@ -114,7 +149,7 @@ $total = $page->getElementsCount();
 
 ### Elasticsearch in one search
 
-The application supplies a search callback returning an associative array.
+The application supplies a callback returning an associative array or, with `raw_json` enabled, a JSON string.
 The bundle does not install a client or issue a separate count request.
 The result is iterable and its `page` property retains search metadata, including
 aggregations. Directly serializing that whole page could expose private fields.
@@ -141,7 +176,7 @@ $previous = $page->getPreviousCursor();
 $facets = $result->page['aggregations'] ?? [];
 
 // Optional ViewBundle 8.2.4+ projection of the visible hits.
-return $projection->elasticsearchResponse($result->page, $paths);
+return $projection->elasticsearchResponse($result->viewSource(), $paths);
 ~~~
 
 - Set `['elasticsearch' => false]` to reject search on this call. Pass `true` to enable search with the remaining defaults. Individual settings can override the application configuration, including `max_result_window`. The default window is 10,000. Match the index setting. Requests beyond it fail before the callback.
@@ -149,7 +184,6 @@ return $projection->elasticsearchResponse($result->page, $paths);
 - Use a unique, non-null field with doc values across the whole result set. The bundle appends `tie_breaker` ascending if absent. Set it to `null` to disable automatic insertion on one call. A duplicate tuple at the page boundary raises an exception. This check cannot prove global uniqueness.
 - Keep the query, sort, page size, access scope and snapshot stable across calls. URL-encode cursors. They contain readable values and grant no permissions. Recheck authorization on every request.
 - Automatic tracking requests exact totals for `RangeType`, `ExtendedPaginationType` and `ExtendedCursorType`. Basic and cursor pages default to `track_total_hits: false`. Use `true` for an exact total or override with `null` to restore automatic selection. Disabling tracking for an extended page raises an exception. Timeouts, failed shards, malformed hits, early termination and lower bounds for exact totals are rejected.
-- The adapter uses decoded pages. For raw JSON projection without pagination processing, pass the client's `asString()` response to [ViewBundle](https://github.com/chamber-orchestra/view-bundle/blob/v8.2.4/README.md#elasticsearch-search-pages).
 
 ### Elasticsearch snapshots across HTTP requests
 
@@ -169,6 +203,7 @@ $pit = new PointInTime(
         $client->closePointInTime(['body' => ['id' => $id]]);
     },
     $savedId,
+    $savedTotal ?? null,
 );
 $search = new ElasticsearchSearch(
     ['index' => 'products', 'body' => ['query' => $authorizedQuery, 'sort' => [['rank' => 'desc']]]],
@@ -178,10 +213,12 @@ $search = new ElasticsearchSearch(
 $result = $paging->paginate($search, $page, [
     'elasticsearch' => [
         'enabled' => true, 'backward' => true, 'tie_breaker' => null,
-        'pit' => true, 'pit_keep_alive' => '2m',
+        'pit' => true, 'pit_keep_alive' => '2m', 'pit_cache_total' => true,
     ],
 ]);
-$latestId = $pit->id(); // Persist for the next request, or clear storage if null.
+// Save both together in trusted server-side storage, or clear it when the ID is null.
+$latestId = $pit->id();
+$latestTotal = $pit->cachedTotal();
 ~~~
 
 The adapter opens the PIT on the first cursor page, uses the latest returned
@@ -193,6 +230,70 @@ keep the last page linked. Call `$pit->close()` when the user finishes or in
 `finally` after a batch traversal. An abandoned snapshot expires after the TTL.
 Manual `body.pit` is also supported with `pit: false`. The application then owns
 renewal and cleanup. Numbered pages never open a managed PIT.
+
+For `ExtendedCursorType`, `pit_cache_total: true` requests an exact count on the
+first page. With automatic `track_total_hits` the same query and snapshot then
+reuse it in both directions. The bundle sets `track_total_hits: false` internally
+and restores the exact count on `$page` and `$result->page`. A changed query
+triggers a fresh count. An unrelated snapshot cannot restore the saved count.
+Use a fixed timestamp instead of relative date math such as `now`. For a live
+recount use `pit_cache_total: false` or explicitly set `track_total_hits: true`.
+
+### Raw Elasticsearch pages and ViewBundle
+
+~~~php
+$search = new ElasticsearchSearch(
+    ['index' => 'products', 'body' => ['query' => $authorizedQuery, 'sort' => ['product_id']]],
+    static fn (array $request): string => $client->search($request)->asString(),
+);
+$result = $paging->paginate($search, $page, [
+    'elasticsearch' => [
+        'enabled' => true, 'raw_json' => true, 'source_fields' => ['product_id', 'title'],
+        'pit' => false, 'tie_breaker' => null,
+    ],
+]);
+return $projection->elasticsearchResponse($result->viewSource(), $paths);
+~~~
+
+Use [ViewBundle 8.2.4+](https://github.com/chamber-orchestra/view-bundle/blob/v8.2.4/README.md#elasticsearch-search-pages)
+and optional `chamger_orchestra_view` 0.5.0+ for native indexing. The adapter
+validates metadata and reads boundary hits before passing visible rows to
+ViewBundle. Without the native path it falls back to PHP decoding. Accessing
+`$result->page` or iterating materializes the hits. Call `viewSource()` first for
+projection. It is internal search input and may contain the PIT ID or private
+metadata. Only return allowlisted fields to the client. `source_fields` narrows
+the transfer and rejects conflicts with existing source filters. Pass `[]` to
+leave the caller's source settings untouched.
+
+### Forward-only exports
+
+Use a dedicated `PointInTime` for the export. The `scan` option requires a
+basic `CursorType` and a request without an explicit sort. It opens a managed
+snapshot and selects `_shard_doc` order without totals or backward links.
+Disable scan on endpoints requiring business order.
+
+~~~php
+$search = new ElasticsearchSearch(
+    ['index' => 'products', 'body' => ['query' => $authorizedQuery]],
+    static fn (array $request): array => $client->search($request)->asArray(),
+    $pit,
+);
+try {
+    $cursor = null;
+    do {
+        $page = $factory->create(CursorType::class, ['limit' => 100, 'cursor' => $cursor]);
+        $result = $paging->paginate($search, $page, [
+            'elasticsearch' => ['enabled' => true, 'scan' => true, 'track_total_hits' => false],
+        ]);
+        foreach ($result as $hit) {
+            $writeRow($hit);
+        }
+        $cursor = $page->getNextCursor();
+    } while (null !== $cursor);
+} finally {
+    $pit->close();
+}
+~~~
 
 ## Usage
 
@@ -307,7 +408,7 @@ use ChamberOrchestra\PaginationBundle\Pagination\Type\ExtendedCursorType;
 $qb->orderBy('p.createdAt', 'DESC')->addOrderBy('p.id', 'DESC');
 $page = $factory->create(ExtendedCursorType::class, ['limit' => 50]);
 $rows = $paging->paginate($qb, $page, [
-    'sql_cursor' => ['composite' => true, 'distinct_joins' => true],
+    'sql_cursor' => ['composite' => true, 'distinct_joins' => 'auto', 'bound' => true],
     'count_cache' => ['enabled' => true, 'key' => $authorizedScopeKey, 'ttl' => 30],
 ]);
 $meta = $page->createView()->vars;
@@ -315,7 +416,8 @@ $meta = $page->createView()->vars;
 
 - Use 2–16 distinct, non-null, mapped root fields with explicit directions. Mixed directions work. End with a unique column such as `id`. Avoid enum properties, computed expressions and fields from joined tables. The bundle reads edge values from Doctrine metadata. No custom getter is needed. Index the filter and ordering columns for your workload.
 - Forward links carry a JSON tuple. Backward links prefix it with `before:`. URL-encode the complete token. Use public sort values and reapply authorization filters on every request. Use the same order and filters for both directions.
-- With joins, Doctrine selects distinct root IDs before hydrating the page. Set `distinct_joins` to `false` only if the join produces at most one row per root. Otherwise SQL limits can truncate the page.
+- `distinct_joins: auto` uses one page query for mapped to-one chains. Collection joins and unknown joins retain the distinct-ID pass. Use `true` to force that pass on all joined queries. Set `distinct_joins` to `false` only if the join produces at most one row per root. Otherwise SQL limits can truncate the page.
+- `bound: true` adds an inclusive bound on the first field before the full keyset comparison. Index the ordering columns and inspect your query plan on deep pages. Override with `false` to compare plans. Standard datetime cursors retain nonzero microseconds. The database and write path must also preserve the requested precision. Restart older cursors that already lost the fraction.
 - `CursorType` skips the count. `ExtendedCursorType` counts all matching roots before the cursor predicate. Its view includes `elementsCount` and `pagesCount`. A cached count requires a trusted scope key as described above. Rows remain live.
 
 #### Single-field Doctrine cursors

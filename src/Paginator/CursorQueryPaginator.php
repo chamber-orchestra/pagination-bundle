@@ -12,7 +12,10 @@ declare(strict_types=1);
 namespace ChamberOrchestra\PaginationBundle\Paginator;
 
 use ChamberOrchestra\PaginationBundle\CountCache;
+use ChamberOrchestra\PaginationBundle\Cursor\CursorToken;
 use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\CompositeOrder;
+use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\CursorTimestamp;
+use ChamberOrchestra\PaginationBundle\Doctrine\Cursor\JoinStrategy;
 use ChamberOrchestra\PaginationBundle\Exception\InvalidArgumentException;
 use ChamberOrchestra\PaginationBundle\Pagination\CursorPaginationInterface;
 use ChamberOrchestra\PaginationBundle\Pagination\ExtendedPaginationInterface;
@@ -29,10 +32,13 @@ class CursorQueryPaginator extends AbstractPaginator
      */
     public const BEFORE = 'before:';
 
+    /** @param array<string,mixed> $signing */
     public function __construct(
         private readonly bool $composite = false,
-        private readonly bool $distinctJoins = true,
+        private readonly bool|string $distinctJoins = 'auto',
         private readonly ?CountCache $countCache = null,
+        private readonly bool $bound = true,
+        private readonly array $signing = [],
     ) {
     }
 
@@ -70,16 +76,20 @@ class CursorQueryPaginator extends AbstractPaginator
         }
 
         $settings = $options['sql_cursor'] ?? [];
-        if (!\is_array($settings) || \array_diff_key($settings, ['composite' => true, 'distinct_joins' => true])) {
+        if (!\is_array($settings) || \array_diff_key($settings, ['composite' => true, 'distinct_joins' => true, 'bound' => true])) {
             throw new InvalidArgumentException('Invalid SQL cursor options.');
         }
-        $settings += ['composite' => $this->composite, 'distinct_joins' => $this->distinctJoins];
-        if (!\is_bool($settings['composite']) || !\is_bool($settings['distinct_joins'])) {
-            throw new InvalidArgumentException('Expected boolean SQL cursor options.');
+        $settings += ['composite' => $this->composite, 'distinct_joins' => $this->distinctJoins, 'bound' => $this->bound];
+        if (!\is_bool($settings['composite']) || !\is_bool($settings['bound']) || !\in_array($settings['distinct_joins'], [true, false, 'auto'], true)) {
+            throw new InvalidArgumentException('Invalid SQL cursor settings.');
         }
         $limit = $pagination->getLimit();
+        $codec = CursorToken::forCall($this->signing, $options['cursor_signing'] ?? [], static fn (): string => self::queryContext($target));
         $rawPosition = $pagination->getPosition();
         $cursor = \is_string($rawPosition) ? $rawPosition : null;
+        if (null !== $codec && null !== $cursor) {
+            $cursor = $codec->decode($cursor);
+        }
         $backward = null !== $cursor && \str_starts_with($cursor, self::BEFORE);
         if ($backward) {
             $cursor = \substr($cursor, \strlen(self::BEFORE));
@@ -90,11 +100,11 @@ class CursorQueryPaginator extends AbstractPaginator
         $target = clone $target;
         $target->setFirstResult(null);
         $target->setMaxResults(null);
-        $joined = $settings['distinct_joins'] && [] !== $target->getDQLPart('join');
+        $joined = JoinStrategy::requiresDistinct($target, $settings['distinct_joins']);
         if ($settings['composite'] && \count($parts = CompositeOrder::parts($target)) > 1) {
             $cursorGetter = CompositeOrder::apply($target, $parts, $cursor, $backward, function (string $field) use ($target): void {
                 $this->assertUnique($target, $field);
-            });
+            }, $settings['bound']);
         } else {
             if (!isset($options['cursor_field'])) {
                 throw new InvalidArgumentException('The "cursor_field" option is required for cursor pagination.');
@@ -134,12 +144,12 @@ class CursorQueryPaginator extends AbstractPaginator
             $lastId = $hasNext
                 ? ($hasPrevious && 1 === \count($results) ? $firstId : $cursorGetter($results[\count($results) - 1]))
                 : null;
-            $pagination->setPreviousCursor($hasPrevious ? self::BEFORE.$firstId : null);
-            $pagination->setNextCursor($hasNext ? (string) $lastId : null);
+            $previous = $hasPrevious ? self::BEFORE.$firstId : null;
+            $next = $hasNext ? (string) $lastId : null;
         } elseif (null !== $cursor) {
             // stale/deleted cursor or past the last row: keep a way back to where the cursor points
-            $pagination->setPreviousCursor($backward ? null : self::BEFORE.$cursor);
-            $pagination->setNextCursor($backward ? $cursor : null);
+            $previous = $backward ? null : self::BEFORE.$cursor;
+            $next = $backward ? $cursor : null;
         } else {
             if (null !== $pagination->getPreviousCursor()) {
                 $pagination->setPreviousCursor(null);
@@ -147,9 +157,36 @@ class CursorQueryPaginator extends AbstractPaginator
             if (null !== $pagination->getNextCursor()) {
                 $pagination->setNextCursor(null);
             }
+
+            return $results;
         }
+        $pagination->setPreviousCursor(null !== $previous && null !== $codec ? $codec->encode($previous) : $previous);
+        $pagination->setNextCursor(null !== $next && null !== $codec ? $codec->encode($next) : $next);
 
         return $results;
+    }
+
+    private static function queryContext(QueryBuilder $qb): string
+    {
+        $bindings = [];
+        foreach ($qb->getParameters() as $parameter) {
+            $bindings[$parameter->getName()] = [$parameter->getType(), self::scopeValue($parameter->getValue())];
+        }
+        \ksort($bindings);
+
+        // Only hash a local representation. Never deserialize a cursor.
+        return 'sql:'.\hash('sha256', \serialize([$qb->getDQL(), $bindings]));
+    }
+
+    private static function scopeValue(mixed $value): mixed
+    {
+        return match (true) {
+            null === $value, \is_scalar($value), $value instanceof \UnitEnum => $value,
+            \is_array($value) => \array_map(self::scopeValue(...), $value),
+            $value instanceof \DateTimeInterface => $value->format('Y-m-d H:i:s.uP'),
+            $value instanceof \Symfony\Component\Uid\AbstractUid => (string) $value,
+            default => throw new \ChamberOrchestra\PaginationBundle\Exception\InvalidOptionsException('Use scalar identifiers instead of objects for signed query parameters.'),
+        };
     }
 
     private function applyCursor(QueryBuilder $qb, string $field, ?string $cursor, bool $backward): void
@@ -212,6 +249,9 @@ class CursorQueryPaginator extends AbstractPaginator
             return [$cursor];
         }
 
+        if (CursorTimestamp::fractional($mapping->type, $cursor, $em->getConnection()->getDatabasePlatform())) {
+            return [$cursor, \Doctrine\DBAL\Types\Types::STRING];
+        }
         $type = Type::getType($mapping->type);
 
         return [$type->convertToPHPValue($cursor, $em->getConnection()->getDatabasePlatform()), $mapping->type];

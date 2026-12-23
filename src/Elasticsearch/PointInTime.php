@@ -10,14 +10,19 @@ use ChamberOrchestra\PaginationBundle\Exception\InvalidOptionsException;
 final class PointInTime
 {
     /**
-     * @param \Closure(array<string,mixed>):string $open
-     * @param \Closure(string):void                $release
+     * @param \Closure(array<string,mixed>):string             $open
+     * @param \Closure(string):void                            $release
+     * @param array{key:string,value:int,snapshot:string}|null $total   only restore alongside its trusted PIT identifier
      */
     public function __construct(
         private readonly \Closure $open,
         private readonly \Closure $release,
         private ?string $id = null,
+        private ?array $total = null,
     ) {
+        if (null !== $total && (null === $id || ($total['snapshot'] ?? null) !== \hash('sha256', $id) || !\is_string($total['key'] ?? null) || !\is_int($total['value'] ?? null) || $total['value'] < 0)) {
+            throw new InvalidOptionsException('Invalid PIT count state.');
+        }
         if ('' === $id) {
             throw new InvalidOptionsException('Empty PIT identifier.');
         }
@@ -53,6 +58,23 @@ final class PointInTime
             throw new \UnexpectedValueException('Expected a PIT identifier.');
         }
         $this->id = $id;
+        if (null !== $this->total) {
+            $this->total['snapshot'] = \hash('sha256', $id);
+        }
+    }
+
+    /** @return array{key:string,value:int,snapshot:string}|null */
+    public function cachedTotal(): ?array
+    {
+        return $this->total;
+    }
+
+    public function rememberTotal(string $key, int $value): void
+    {
+        if (null === $this->id || $value < 0) {
+            throw new InvalidOptionsException('Expected an active snapshot and a non-negative total.');
+        }
+        $this->total = ['key' => $key, 'value' => $value, 'snapshot' => \hash('sha256', $this->id)];
     }
 
     public function close(): void
@@ -60,6 +82,7 @@ final class PointInTime
         if (null !== $this->id) {
             ($this->release)($this->id);
             $this->id = null;
+            $this->total = null;
         }
     }
 }

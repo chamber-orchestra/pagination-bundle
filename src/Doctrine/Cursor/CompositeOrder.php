@@ -22,7 +22,7 @@ final class CompositeOrder
      *
      * @return \Closure(object):string
      */
-    public static function apply(QueryBuilder $qb, array $parts, ?string $cursor, bool $backward, \Closure $assertUnique): \Closure
+    public static function apply(QueryBuilder $qb, array $parts, ?string $cursor, bool $backward, \Closure $assertUnique, bool $bound = true): \Closure
     {
         $root = $qb->getRootAliases()[0] ?? null;
         if (null === $root || \count($parts) < 2 || \count($parts) > 16) {
@@ -76,7 +76,15 @@ final class CompositeOrder
             while (null !== $qb->getParameter($name) || \str_contains($dql, ':'.$name)) {
                 $name .= '_';
             }
-            $qb->setParameter($name, self::decodeValue($type, $value, $platform), $type);
+            if (CursorTimestamp::fractional($type, $value, $platform)) {
+                $qb->setParameter($name, $value, Types::STRING);
+            } else {
+                $qb->setParameter($name, self::decodeValue($type, $value, $platform), $type);
+            }
+            // Let the database seek to the leading key before evaluating the OR branches.
+            if ($bound && [] === $prefix) {
+                $qb->andWhere($expr.($desc ? ' <= :' : ' >= :').$name);
+            }
             $branches[] = '('.\implode(' AND ', [...$prefix, $expr.($desc ? ' < :' : ' > :').$name]).')';
             $prefix[] = $expr.' = :'.$name;
         }
@@ -89,7 +97,7 @@ final class CompositeOrder
             foreach ($columns as $field => [$type]) {
                 $value = $metadata->getFieldValue($entity, $field);
                 if ($value instanceof \DateTimeInterface) {
-                    $value = Type::getType($type)->convertToDatabaseValue($value, $platform);
+                    $value = CursorTimestamp::encode($value, $type, $platform);
                 } elseif ($value instanceof \Stringable) {
                     $value = (string) $value;
                 }

@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace ChamberOrchestra\PaginationBundle\Paginator;
 
+use ChamberOrchestra\PaginationBundle\Cursor\CursorToken;
 use ChamberOrchestra\PaginationBundle\Elasticsearch\CursorSort;
 use ChamberOrchestra\PaginationBundle\Elasticsearch\ElasticsearchResult;
 use ChamberOrchestra\PaginationBundle\Elasticsearch\ElasticsearchSearch;
+use ChamberOrchestra\PaginationBundle\Elasticsearch\RawSearchPage;
 use ChamberOrchestra\PaginationBundle\Exception\InvalidOptionsException;
 use ChamberOrchestra\PaginationBundle\Exception\PageOutOfRangeException;
 use ChamberOrchestra\PaginationBundle\Pagination\CursorPaginationInterface;
@@ -18,12 +20,15 @@ final class ElasticsearchPaginator extends AbstractPaginator
 {
     private const int MAX_CURSOR_BYTES = 8192;
 
-    /** @param array<string,mixed> $cursorDefaults */
+    /** @param array<string,mixed> $cursorDefaults
+     * @param array<string,mixed> $signing
+     */
     public function __construct(
         private readonly bool $enabled = false,
         private readonly int $maxResultWindow = 10000,
         private readonly ?bool $trackTotalHits = null,
         private readonly array $cursorDefaults = [],
+        private readonly array $signing = [],
     ) {
     }
 
@@ -43,7 +48,14 @@ final class ElasticsearchPaginator extends AbstractPaginator
             throw new InvalidOptionsException('Expected an ElasticsearchSearch.');
         }
         $extended = $pagination instanceof ExtendedPaginationInterface;
-        [$window, $track, $backward, $tieBreaker, $managed, $keepAlive] = $this->settings($options['elasticsearch'] ?? [], $extended);
+        $settings = $this->settings($options['elasticsearch'] ?? [], $extended);
+        $source = $settings['source_fields'];
+        $window = $settings['max_result_window'];
+        $backward = $settings['backward'];
+        $managed = $settings['pit'];
+        $tieBreaker = $settings['tie_breaker'];
+        $keepAlive = $settings['pit_keep_alive'];
+        $track = $settings['track_total_hits'];
         $params = $target->params;
         $body = $params['body'] ?? [];
         if (!\is_array($body)) {
@@ -55,6 +67,23 @@ final class ElasticsearchPaginator extends AbstractPaginator
         }
         $limit = $pagination->getLimit();
         $cursor = $pagination instanceof CursorPaginationInterface;
+        if ([] !== $source) {
+            foreach (['_source', '_source_includes', '_source_excludes'] as $key) {
+                if (\array_key_exists($key, $params) || \array_key_exists($key, $body)) {
+                    throw new InvalidOptionsException('Cannot override an existing source filter.');
+                }
+            }
+            $body['_source'] = $source;
+        }
+        if ($settings['scan']) {
+            if (!$cursor || $extended || $track || isset($body['sort']) || isset($params['sort'])) {
+                throw new InvalidOptionsException('Scan requires a basic cursor without sorting or totals.');
+            }
+            $managed = true;
+            $backward = false;
+            $tieBreaker = null;
+            $body['sort'] = [['_shard_doc' => 'asc']];
+        }
         $offset = $cursor ? 0 : PaginationUtil::getOffset($pagination);
         if ($limit < 1 || $offset > $window - $limit || ($cursor && $limit === $window)) {
             throw new PageOutOfRangeException('Elasticsearch request exceeds max_result_window.');
@@ -65,6 +94,7 @@ final class ElasticsearchPaginator extends AbstractPaginator
         $position = null;
         $arity = 0;
         $pit = null;
+        $cacheKey = $cached = $codec = null;
         if ($cursor) {
             $sort = $body['sort'] ?? [];
             if (!\is_array($sort) || !\array_is_list($sort) || isset($params['sort']) || ([] === $sort && null === $tieBreaker && !$managed && !isset($body['pit']))) {
@@ -76,7 +106,20 @@ final class ElasticsearchPaginator extends AbstractPaginator
                     throw new InvalidOptionsException('Managed PIT requires a PointInTime session and no manual body.pit.');
                 }
             }
+            // Fingerprint the caller's stable request, before adding direction, PIT ID or paging parameters.
+            $fingerprint = static function () use ($params, $body, $tieBreaker, $managed): string {
+                unset($params['body'], $body['size'], $body['track_total_hits'], $body['pit']);
+
+                return 'es:'.\hash('sha256', \json_encode([$params, $body, $tieBreaker, $managed], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
+            };
+            $codec = CursorToken::forCall($this->signing, $options['cursor_signing'] ?? [], $fingerprint);
             $position = $pagination->getPosition();
+            if (null !== $codec && null !== $position) {
+                if (!\is_string($position)) {
+                    throw new InvalidOptionsException('Expected a signed cursor.');
+                }
+                $position = $codec->decode($position);
+            }
             $reverse = \is_string($position) && \str_starts_with($position, 'before:');
             if ($reverse && !$backward) {
                 throw new InvalidOptionsException('Reverse Elasticsearch cursors are disabled.');
@@ -87,6 +130,14 @@ final class ElasticsearchPaginator extends AbstractPaginator
                 $body['search_after'] = self::decodeCursor($reverse ? \substr($position, 7) : $position, $arity);
             }
             if (null !== $pit) {
+                if ($extended && $settings['pit_cache_total']) {
+                    $cacheKey = $fingerprint();
+                    $saved = $pit->cachedTotal();
+                    if (null !== $position && null !== $saved && $cacheKey === $saved['key']) {
+                        $cached = $saved['value'];
+                        $body['track_total_hits'] = false;
+                    }
+                }
                 $body['pit'] = ['id' => $pit->acquire($params, $keepAlive, null !== $position), 'keep_alive' => $keepAlive];
                 unset($params['index'], $params['routing'], $params['preference'], $params['ignore_unavailable'], $params['allow_no_indices'], $params['expand_wildcards']);
             }
@@ -96,32 +147,50 @@ final class ElasticsearchPaginator extends AbstractPaginator
         $params['body'] = $body;
         try {
             $page = ($target->search)($params);
-            if (null !== $pit && isset($page['pit_id'])) {
+            $raw = null;
+            if ($settings['raw_json'] && \is_string($page)) {
+                $raw = RawSearchPage::index($page);
+                $page = null !== $raw ? $raw->metadata() : \json_decode($page, true, 512, JSON_THROW_ON_ERROR);
+            }
+            if (null !== $pit && \is_array($page) && isset($page['pit_id'])) {
                 $pit->renew($page['pit_id']);
             }
             self::validatePage($page, $body['size']);
             $hits = $page['hits']['hits'];
             $next = $previous = null;
-            if ($cursor && [] !== $hits) {
-                $more = \count($hits) > $limit;
+            $count = $raw?->count() ?? \count($hits);
+            if ($count > $body['size']) {
+                throw new \UnexpectedValueException('Elasticsearch returned too many hits.');
+            }
+            if ($cursor && $count > 0) {
+                $more = $count > $limit;
+                $last = \min($count, $limit) - 1;
+                $firstSort = null;
+                if ($reverse || ($backward && null !== $position)) {
+                    $firstSort = null !== $raw ? $raw->sort(0) : ($hits[0]['sort'] ?? null);
+                }
+                $lastSort = null !== $raw ? $raw->sort($last) : ($hits[$last]['sort'] ?? null);
                 if ($more) {
-                    $extra = \array_pop($hits);
-                    if (isset($extra['sort']) && $extra['sort'] === ($hits[$limit - 1]['sort'] ?? null)) {
+                    $extra = null !== $raw ? $raw->sort($limit) : ($hits[$limit]['sort'] ?? null);
+                    if (null !== $extra && $extra === $lastSort) {
                         throw new \UnexpectedValueException('Ambiguous search boundary. Configure a unique tie_breaker or a PIT.');
                     }
                 }
-                if ($reverse) {
-                    $hits = \array_reverse($hits);
-                }
-                if ($more || $reverse) {
-                    $page['hits']['hits'] = $hits;
+                if (null === $raw && ($more || $reverse)) {
+                    if ($more) {
+                        \array_pop($hits);
+                    }
+                    $page['hits']['hits'] = $reverse ? \array_reverse($hits) : $hits;
                 }
                 if ($reverse || $more) {
-                    $next = self::encodeCursor($hits[\count($hits) - 1]['sort'] ?? null, $arity);
+                    $next = self::encodeCursor($reverse ? $firstSort : $lastSort, $arity);
                 }
                 if ($backward && ($reverse ? $more : null !== $position)) {
-                    $previous = 'before:'.self::encodeCursor($hits[0]['sort'] ?? null, $arity);
+                    $previous = 'before:'.self::encodeCursor($reverse ? $lastSort : $firstSort, $arity);
                 }
+            }
+            if (null !== $cached) {
+                $page['hits']['total'] = ['value' => $cached, 'relation' => 'eq'];
             }
             if ($extended) {
                 $total = $page['hits']['total'] ?? null;
@@ -131,13 +200,16 @@ final class ElasticsearchPaginator extends AbstractPaginator
                 if (!\is_int($total) || $total < 0) {
                     throw new \UnexpectedValueException('Extended pagination requires an exact Elasticsearch total.');
                 }
+                if (null !== $cacheKey && null !== $pit) {
+                    $pit->rememberTotal($cacheKey, $total);
+                }
                 $pagination->setElementsCount($total);
             }
             if ($cursor) {
-                $pagination->setNextCursor($next);
-                $pagination->setPreviousCursor($previous);
+                $pagination->setNextCursor(null !== $codec && null !== $next ? $codec->encode($next) : $next);
+                $pagination->setPreviousCursor(null !== $codec && null !== $previous ? $codec->encode($previous) : $previous);
             }
-            $result = new ElasticsearchResult($page);
+            $result = new ElasticsearchResult($page, $raw?->visible($limit, $reverse));
         } catch (\Throwable $failure) {
             try {
                 $pit?->close();
@@ -188,13 +260,16 @@ final class ElasticsearchPaginator extends AbstractPaginator
         }
     }
 
-    /** @return array{positive-int,bool,bool,?string,bool,string} */
+    /**
+     * @return array{max_result_window:positive-int,track_total_hits:bool,backward:bool,tie_breaker:?string,
+     *     pit:bool,pit_keep_alive:string,pit_cache_total:bool,scan:bool,raw_json:bool,source_fields:list<string>}
+     */
     private function settings(mixed $options, bool $extended): array
     {
         if (\is_bool($options)) {
             $options = ['enabled' => $options];
         }
-        $defaults = ['enabled' => $this->enabled, 'max_result_window' => $this->maxResultWindow, 'track_total_hits' => $this->trackTotalHits, 'backward' => false, 'tie_breaker' => null, 'pit' => false, 'pit_keep_alive' => '1m'];
+        $defaults = ['enabled' => $this->enabled, 'max_result_window' => $this->maxResultWindow, 'track_total_hits' => $this->trackTotalHits, 'backward' => false, 'tie_breaker' => null, 'pit' => false, 'pit_keep_alive' => '1m', 'pit_cache_total' => false, 'scan' => false, 'raw_json' => false, 'source_fields' => []];
         if (!\is_array($options) || \array_diff_key($options, $defaults)) {
             throw new InvalidOptionsException('Invalid Elasticsearch options.');
         }
@@ -216,7 +291,29 @@ final class ElasticsearchPaginator extends AbstractPaginator
             throw new InvalidOptionsException('Invalid Elasticsearch cursor settings.');
         }
 
-        return [$window, $track, $options['backward'], $tie, $options['pit'], $keep];
+        $source = $options['source_fields'];
+        if (!\is_bool($options['pit_cache_total']) || !\is_bool($options['scan']) || !\is_bool($options['raw_json'])
+            || !\is_array($source) || !\array_is_list($source)) {
+            throw new InvalidOptionsException('Invalid Elasticsearch response settings.');
+        }
+        foreach ($source as $field) {
+            if (!\is_string($field) || '' === \trim($field)) {
+                throw new InvalidOptionsException('Expected a list of source fields.');
+            }
+        }
+
+        return [
+            'max_result_window' => $window,
+            'track_total_hits' => $track,
+            'backward' => $options['backward'],
+            'tie_breaker' => $tie,
+            'pit' => $options['pit'],
+            'pit_keep_alive' => $keep,
+            'pit_cache_total' => $options['pit_cache_total'] && null === $options['track_total_hits'],
+            'scan' => $options['scan'],
+            'raw_json' => $options['raw_json'],
+            'source_fields' => $source,
+        ];
     }
 
     /** @return non-empty-list<scalar|null> */

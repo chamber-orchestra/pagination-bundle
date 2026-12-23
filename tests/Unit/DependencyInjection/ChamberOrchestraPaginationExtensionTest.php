@@ -61,6 +61,28 @@ final class ChamberOrchestraPaginationExtensionTest extends TestCase
         self::assertTrue($sql->getArgument('$composite'));
         self::assertFalse($sql->getArgument('$distinctJoins'));
         self::assertTrue($decorator->getArgument('$composite'));
-        self::assertSame($defaults, $search->getArgument('$cursorDefaults'));
+        self::assertSame($defaults + ['pit_cache_total' => false, 'scan' => false, 'raw_json' => false, 'source_fields' => []], $search->getArgument('$cursorDefaults'));
+    }
+
+    public function testOptimizationConfiguration(): void
+    {
+        $container = new ContainerBuilder();
+        $sign = ['enabled' => true, 'secret' => \str_repeat('x', 32), 'ttl' => 100, 'max_bytes' => 256];
+        (new ChamberOrchestraPaginationExtension())->load([[
+            'cursor_signing' => $sign,
+            'sql_cursor' => ['distinct_joins' => 'auto', 'bound' => false],
+            'elasticsearch' => ['scan' => true, 'source_fields' => ['uid'], 'raw_json' => true, 'pit_cache_total' => true],
+        ]], $container);
+        $sql = $container->getDefinition(\ChamberOrchestra\PaginationBundle\Paginator\CursorQueryPaginator::class);
+        $es = $container->getDefinition(\ChamberOrchestra\PaginationBundle\Paginator\ElasticsearchPaginator::class);
+        self::assertSame('auto', $sql->getArgument('$distinctJoins'));
+        self::assertFalse($sql->getArgument('$bound'));
+        self::assertSame($sign, $sql->getArgument('$signing'));
+        self::assertSame($sign, $es->getArgument('$signing'));
+        $defaults = $es->getArgument('$cursorDefaults');
+        self::assertTrue($defaults['scan']);
+        self::assertTrue($defaults['raw_json']);
+        self::assertTrue($defaults['pit_cache_total']);
+        self::assertSame(['uid'], $defaults['source_fields']);
     }
 }

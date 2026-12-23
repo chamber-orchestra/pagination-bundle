@@ -8,8 +8,8 @@ namespace ChamberOrchestra\PaginationBundle\Elasticsearch;
 final readonly class ElasticsearchSearch
 {
     /**
-     * @param array<string, mixed>                              $params
-     * @param \Closure(array<string,mixed>):array<string,mixed> $search
+     * @param array<string, mixed>                                       $params
+     * @param \Closure(array<string,mixed>):(array<string,mixed>|string) $search
      */
     public function __construct(public array $params, public \Closure $search, public ?PointInTime $pointInTime = null)
     {
